@@ -105,6 +105,10 @@ static bool autorun_read(char* what, size_t size, unsigned* seconds) {
 }
 #endif
 
+static uint64_t clock_us(void) {
+    return (uint64_t)esp_timer_get_time();
+}
+
 // A full screen of one colour, for "no data" and the like
 static void fill(uint16_t* pic, uint16_t c) {
     for (int i = 0; i < DEMO_W * DEMO_H; i++) pic[i] = c;
@@ -117,6 +121,7 @@ typedef struct {
     uint64_t render_us, total_us;
     uint32_t min_us, max_us;
     uint64_t pixels, triangles;
+    uint64_t sky, scene, particles, text;
     uint32_t line[16];
     int      line_n;
     int64_t  start_us;
@@ -144,6 +149,13 @@ static void phase_frame(phase_t* p, uint32_t render_us) {
     p->render_us += render_us;
     p->pixels += render_pixels_drawn();
     p->triangles += render_triangles_drawn();
+    if (p->copies == 0) {
+        const demo_stages_t st = demo_stages();
+        p->sky += st.sky;
+        p->scene += st.scene;
+        p->particles += st.particles;
+        p->text += st.text;
+    }
     if (render_us < p->min_us) p->min_us = render_us;
     if (render_us > p->max_us) p->max_us = render_us;
     p->line[p->line_n++] = render_us;
@@ -161,6 +173,11 @@ static void phase_end(phase_t* p) {
              p->copies ? "copies" : "show", p->copies, (unsigned long)p->frames, secs, p->frames / secs,
              avg / 1000.0f, 1e6f / avg, p->min_us / 1000.0f, p->max_us / 1000.0f,
              (unsigned long)(p->triangles / p->frames), (unsigned long)(p->pixels / p->frames));
+    if (p->copies == 0) {
+        ESP_LOGI(TAG, "BENCH show stages: sky %.2f ms, scene %.2f, particles %.2f, text %.2f",
+                 p->sky / 1000.0f / p->frames, p->scene / 1000.0f / p->frames,
+                 p->particles / 1000.0f / p->frames, p->text / 1000.0f / p->frames);
+    }
     tpk_sdlog_flush();
 }
 
@@ -243,6 +260,7 @@ void app_main(void) {
                  (unsigned long)m->triangle_count, (unsigned long)m->tex_w, (unsigned long)m->tex_h);
     }
     bench_init(&scene);
+    demo_set_clock(clock_us);
     if (demo_init(&scene) != 0) {
         ESP_LOGE(TAG, "No memory for the procedural meshes");
         leave();

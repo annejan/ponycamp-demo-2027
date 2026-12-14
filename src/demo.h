@@ -56,6 +56,14 @@ int      demo_init(demo_scene_t* scene);
 void     demo_render(uint16_t* fb, uint32_t t_ms);  // fb: DEMO_W x DEMO_H RGB565
 uint32_t demo_length_ms(void);
 
+// Time of each stage of the last demo_render, in microseconds, measured with
+// the clock the platform gives demo_set_clock (none: all zero).
+typedef struct {
+    uint32_t sky, scene, particles, text;
+} demo_stages_t;
+void          demo_set_clock(uint64_t (*now_us)(void));
+demo_stages_t demo_stages(void);
+
 // The milestone bench: `copies` copies of one mesh, spinning.
 void bench_init(const demo_scene_t* scene);
 void bench_set_mesh(int index);

@@ -23,6 +23,21 @@ static int                 nobj;
 static const demo_mesh_t *m_ground, *m_mesa[3], *m_tent[3], *m_tipi, *m_poles, *m_log, *m_stone, *m_coals,
     *m_cactus, *m_corral, *m_hay, *m_tumble, *m_sign, *m_pony, *m_caravan;
 
+static uint64_t (*clock_us)(void);
+static demo_stages_t stages;
+
+void demo_set_clock(uint64_t (*now_us)(void)) {
+    clock_us = now_us;
+}
+
+demo_stages_t demo_stages(void) {
+    return stages;
+}
+
+static uint64_t now(void) {
+    return clock_us ? clock_us() : 0;
+}
+
 uint32_t demo_length_ms(void) {
     return LENGTH;
 }
@@ -345,7 +360,10 @@ void demo_render(uint16_t* fb, uint32_t t_ms) {
                           {(int32_t)lroundf(pitch * 512 / (2 * PI)), (int32_t)lroundf(yaw * 512 / (2 * PI)), 0},
                           512};
     render_camera(&cam);
+    uint64_t t0 = now();
     draw_sky(fb, t, pos, sun, night);
+    uint64_t t1 = now();
+    stages.sky  = (uint32_t)(t1 - t0);
 
     // Light: a low warm sun, then a cool night; the fire lights at 10 s
     const float    fire    = smooth(9.0f, 12.0f, t);
@@ -417,7 +435,13 @@ void demo_render(uint16_t* fb, uint32_t t_ms) {
         w->rot[2]       = turns(-x / 0.35f * 180 / PI);
     }
 
+    t0 = now();
     render_frame(fb, objs, nobj, &light);
+    t1           = now();
+    stages.scene = (uint32_t)(t1 - t0);
     render_particles(fb, parts, fire_particles(t, fire));
+    t0               = now();
+    stages.particles = (uint32_t)(t0 - t1);
     draw_text(fb, t, t_ms);
+    stages.text = (uint32_t)(now() - t0);
 }

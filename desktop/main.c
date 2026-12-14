@@ -47,6 +47,10 @@ static int write_ppm(const char* path, const uint16_t* fb) {
     return 0;
 }
 
+static uint64_t clock_us(void) {
+    return SDL_GetPerformanceCounter() * 1000000 / SDL_GetPerformanceFrequency();
+}
+
 int main(int argc, char** argv) {
     const char* blob_path = "data/camp.bin";
     const char* shot      = NULL;
@@ -82,6 +86,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     bench_init(&scene);
+    demo_set_clock(clock_us);
     bench_set_mesh(mesh);
     if (copies > 0) bench_set_copies(copies);
     if (demo_init(&scene) != 0) {
@@ -121,7 +126,7 @@ int main(int argc, char** argv) {
                    (unsigned long long)(pix / bench));
         }
         // The show: every 100 ms of its length
-        uint64_t       pix = 0, tris = 0;
+        uint64_t       pix = 0, tris = 0, st_sky = 0, st_scene = 0, st_part = 0, st_text = 0;
         double         worst = 0;
         const unsigned n     = demo_length_ms() / 100;
         const uint64_t t0    = SDL_GetPerformanceCounter();
@@ -132,10 +137,14 @@ int main(int argc, char** argv) {
             if (ms > worst) worst = ms;
             pix += render_pixels_drawn();
             tris += render_triangles_drawn();
+            const demo_stages_t st = demo_stages();
+            st_sky += st.sky, st_scene += st.scene, st_part += st.particles, st_text += st.text;
         }
         const double ms = (SDL_GetPerformanceCounter() - t0) * 1000.0 / SDL_GetPerformanceFrequency() / n;
         printf("BENCH show: render %.3f ms (worst %.3f), %llu triangles, %llu pixels a frame\n", ms, worst,
                (unsigned long long)(tris / n), (unsigned long long)(pix / n));
+        printf("BENCH show stages: sky %.3f ms, scene %.3f, particles %.3f, text %.3f\n", st_sky / 1000.0 / n,
+               st_scene / 1000.0 / n, st_part / 1000.0 / n, st_text / 1000.0 / n);
         return 0;
     }
 
