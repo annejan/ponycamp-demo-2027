@@ -41,6 +41,9 @@ static S3L_Mat4            cam_matrix;
 static float obj_sun[RENDER_MAX_OBJECTS][3];
 static float obj_fire[RENDER_MAX_OBJECTS][3];
 static float obj_scale[RENDER_MAX_OBJECTS];
+static float obj_rot[RENDER_MAX_OBJECTS][3][3];  // object to world, rows
+static float obj_pos[RENDER_MAX_OBJECTS][3];     // metres
+static float cam_pos[3];
 static const render_light_t* light;
 
 static uint16_t* fb;
@@ -51,7 +54,8 @@ static uint32_t        tri_id = UINT32_MAX;
 static const uint16_t* tex;
 static S3L_Vec4        uv0, uv1, uv2;
 static uint32_t        lr, lg, lb;  // light, 256 = 1.0
-static uint8_t         plain;       // light is exactly 1.0
+static uint32_t        ar, ag, ab;  // fog added after the light, in RGB565 steps * 256
+static uint8_t         plain;       // light is exactly 1.0 and no fog
 
 static inline uint32_t light_channel(float v) {
     if (v < 0.0f) return 0;
@@ -68,6 +72,7 @@ static DEMO_HOT void triangle_setup(const S3L_PixelInfo* p) {
     triangles++;
     if (o->emissive) {
         lr = lg = lb = 256;
+        ar = ag = ab = 0;
         plain        = 1;
         return;
     }
@@ -97,10 +102,29 @@ static DEMO_HOT void triangle_setup(const S3L_PixelInfo* p) {
             b += light->fire[2] * att * nf;
         }
     }
+    // Haze: towards the fog colour with the distance of the triangle's centre
+    float fog = 0.0f;
+    if (light->fog_end > 0.0f) {
+        const float(*R)[3] = obj_rot[mi];
+        const float sc     = obj_scale[mi];
+        float       w[3];
+        for (int k = 0; k < 3; k++) {
+            w[k] = obj_pos[mi][k] + (R[k][0] * c[0] + R[k][1] * c[1] + R[k][2] * c[2]) * sc - cam_pos[k];
+        }
+        const float dist = sqrtf(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+        fog              = (dist - light->fog_start) / (light->fog_end - light->fog_start);
+        fog              = fog < 0.0f ? 0.0f : fog > 1.0f ? 1.0f : fog;
+    }
+    r *= 1.0f - fog;
+    g *= 1.0f - fog;
+    b *= 1.0f - fog;
     lr    = light_channel(r);
     lg    = light_channel(g);
     lb    = light_channel(b);
-    plain = lr == 256 && lg == 256 && lb == 256;
+    ar    = (uint32_t)(light->fog[0] * fog * 31.0f * 256.0f);
+    ag    = (uint32_t)(light->fog[1] * fog * 63.0f * 256.0f);
+    ab    = (uint32_t)(light->fog[2] * fog * 31.0f * 256.0f);
+    plain = lr == 256 && lg == 256 && lb == 256 && fog == 0.0f;
 }
 
 static inline DEMO_HOT void render_pixel(S3L_PixelInfo* p) {
@@ -119,7 +143,7 @@ static inline DEMO_HOT void render_pixel(S3L_PixelInfo* p) {
         *px = (uint16_t)t;
         return;
     }
-    uint32_t r = ((t >> 11) * lr) >> 8, g = (((t >> 5) & 63) * lg) >> 8, b = ((t & 31) * lb) >> 8;
+    uint32_t r = ((t >> 11) * lr + ar) >> 8, g = (((t >> 5) & 63) * lg + ag) >> 8, b = ((t & 31) * lb + ab) >> 8;
     if (r > 31) r = 31;
     if (g > 63) g = 63;
     if (b > 31) b = 31;
@@ -147,6 +171,7 @@ void render_camera(const render_cam_t* cam) {
     scene3d.camera.transform.rotation.z    = cam->rot[2];
     if (cam->focal > 0) scene3d.camera.focalLength = cam->focal;
     S3L_makeCameraMatrix(scene3d.camera.transform, cam_matrix);
+    for (int k = 0; k < 3; k++) cam_pos[k] = cam->pos[k] / (float)S3L_F;
 }
 
 void render_frame(uint16_t* out, const render_obj_t* objs, int count, const render_light_t* l) {
@@ -172,6 +197,15 @@ void render_frame(uint16_t* out, const render_obj_t* objs, int count, const rend
         models[i].config.backfaceCulling     = o->two_sided ? 0 : 2;
         obj_scale[i]                         = o->scale / (float)S3L_F;
         to_object_space(o->rot, l->sun_dir, obj_sun[i]);
+        {
+            S3L_Mat4 m;
+            S3L_makeRotationMatrixZXY(o->rot[0], o->rot[1], o->rot[2], m);
+            // world_k = sum_i local_i m[k][i] (S3L_vec3Xmat4)
+            for (int k = 0; k < 3; k++) {
+                for (int j = 0; j < 3; j++) obj_rot[i][k][j] = m[k][j] / (float)S3L_F;
+                obj_pos[i][k] = o->pos[k] / (float)S3L_F;
+            }
+        }
         // The fire in object space, in the mesh's own units (metres before scaling)
         const float rel[3] = {l->fire_pos[0] - o->pos[0] / (float)S3L_F, l->fire_pos[1] - o->pos[1] / (float)S3L_F,
                               l->fire_pos[2] - o->pos[2] / (float)S3L_F};

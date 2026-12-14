@@ -358,6 +358,9 @@ void demo_render(uint16_t* fb, uint32_t t_ms) {
         {0, 0.4f, 0},
         {1.8f * fire * flicker, 1.0f * fire * flicker, 0.4f * fire * flicker},
         7.0f,
+        {mixf(0.85f, 0.08f, night), mixf(0.50f, 0.07f, night), mixf(0.38f, 0.16f, night)},
+        10.0f,
+        40.0f,
     };
 
     // The scene
@@ -379,7 +382,7 @@ void demo_render(uint16_t* fb, uint32_t t_ms) {
     add(m_hay, 2.6f, 0, -1.8f, 20, 1);
     add(m_hay, 3.5f, 0, -2.1f, -10, 1);
     add(m_hay, 3.0f, 0.5f, -1.95f, 5, 1);
-    add(m_sign, 1.2f, 0, -3.4f, 0, 1);
+    add(m_sign, 1.2f, 0, -3.4f, -15, 1);
     add(m_cactus, -9, 0, 8, 30, 1);
     add(m_cactus, 9.5f, 0, 7.5f, 200, 0.8f);
     add(m_cactus, -11.5f, 0, -2, 120, 0.9f);

@@ -27,6 +27,9 @@ int text_width(const text_font_t* font, const char* s);
 // `wave` > 0 bobs each letter by up to that many pixels, phase from `t_ms`.
 void text_draw(uint16_t* fb, const text_font_t* font, const char* s, int x, int y, uint16_t colour,
                int opacity, int wave, uint32_t t_ms);
+// Into any RGB565 buffer of w x h (stride w), no wave.
+void text_draw_into(uint16_t* buf, int w, int h, const text_font_t* font, const char* s, int x, int y,
+                    uint16_t colour, int opacity);
 // The same, centred on x, with a dark drop shadow.
 void text_draw_centred(uint16_t* fb, const text_font_t* font, const char* s, int x, int y, uint16_t colour,
                        int opacity, int wave, uint32_t t_ms);

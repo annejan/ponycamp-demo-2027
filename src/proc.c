@@ -7,6 +7,8 @@
 
 #include "proc.h"
 
+#include "text.h"
+
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -217,8 +219,8 @@ static uint16_t* tex_sand(void) {
             const float n      = fbm(x, y, 4, 11);
             const float ripple = 0.5f + 0.5f * sinf((y + 6 * noise(x / 16.0f, y / 16.0f, 8, 3)) * 2 * PI / 16);
             const float grain  = (hash(x, y, 5) & 255) / 255.0f;
-            const float k      = 0.78f + 0.22f * n + 0.06f * ripple + 0.08f * (grain - 0.5f);
-            t[y * TEX + x]     = rgb(0.86f * k, 0.62f * k, 0.38f * k);
+            const float k      = 0.55f + 0.45f * n + 0.10f * ripple + 0.12f * (grain - 0.5f);
+            t[y * TEX + x]     = rgb(0.78f * k, 0.55f * k, 0.34f * k);
         }
     }
     return t;
@@ -389,10 +391,9 @@ static void build_ground(builder_t* b) {
     for (int j = 0; j < GROUND_N; j++) {
         for (int i = 0; i < GROUND_N; i++) {
             const int p = j * (GROUND_N + 1) + i;
-            // from above: (i, j), (i+1, j), (i+1, j+1), (i, j+1) runs counter-clockwise
-            // with x right and z away... seen from +y that is clockwise; the
-            // desktop check decides, see NOTES.md
-            quad(b, p, p + GROUND_N + 1, p + GROUND_N + 2, p + 1);
+            // seen from above (+y): (i, j), (i+1, j), (i+1, j+1), (i, j+1);
+            // the other way round was culled (checked on the desktop)
+            quad(b, p, p + 1, p + GROUND_N + 2, p + GROUND_N + 1);
         }
     }
 }
@@ -575,8 +576,14 @@ int proc_build(demo_scene_t* scene) {
     if (finish(scene, &b, "hay", tex_straw()) != 0) return -1;
     build_ball(&b, 0.35f);
     if (finish(scene, &b, "tumbleweed", tex_twigs()) != 0) return -1;
+    // The sign: a post and a board; the board's front shows the top 36% of
+    // its texture, where the name is burnt in
+    uint16_t* board = tex_wood(0.62f, 0.45f, 0.27f, 121);
+    if (board == NULL) return -1;
+    text_draw_into(board, TEX, TEX, &font_small, "PonyCamp", (TEX - text_width(&font_small, "PonyCamp")) / 2,
+                   12, 0x2104, 256);
     box(&b, -0.04f, 0, -0.04f, 0.04f, 1.6f, 0.04f, 0.5f);
     box(&b, -0.7f, 1.05f, -0.03f, 0.7f, 1.55f, 0.03f, 1.4f);
-    if (finish(scene, &b, "sign", wood) != 0) return -1;
+    if (finish(scene, &b, "sign", board) != 0) return -1;
     return 0;
 }

@@ -69,7 +69,7 @@ void bench_render(uint16_t* out, uint32_t t_ms) {
     const int32_t fit  = (w > h ? w : h) * 55 / 100;
     const int32_t near = span * 9 / 10;
     render_cam_t  cam  = {{0, dy / 8, -(fit > near ? fit : near)}, {-512 / 64, 0, 0}, 512};
-    static const render_light_t none = {{0, 1, 0}, {0, 0, 0}, {1, 1, 1}, {0, 0, 0}, {0, 0, 0}, 0};
+    static const render_light_t none = {{0, 1, 0}, {0, 0, 0}, {1, 1, 1}, {0, 0, 0}, {0, 0, 0}, 0, {0, 0, 0}, 0, 0};
     render_camera(&cam);
     render_frame(out, objs, copies, &none);
 }

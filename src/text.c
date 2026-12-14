@@ -38,8 +38,8 @@ static inline uint16_t blend(uint16_t dst, uint16_t src, unsigned a) {  // a: 0.
     return (uint16_t)(r | r >> 16);
 }
 
-void text_draw(uint16_t* fb, const text_font_t* font, const char* s, int x, int y, uint16_t colour,
-               int opacity, int wave, uint32_t t_ms) {
+static void draw(uint16_t* fb, int fw, int fh, const text_font_t* font, const char* s, int x, int y,
+                 uint16_t colour, int opacity, int wave, uint32_t t_ms) {
     if (opacity <= 0) return;
     if (opacity > 256) opacity = 256;
     int i = 0;
@@ -52,18 +52,28 @@ void text_draw(uint16_t* fb, const text_font_t* font, const char* s, int x, int 
         const int gx = x + g->xoff;
         for (int row = 0; row < font->height; row++) {
             const int py = gy + row;
-            if (py < 0 || py >= DEMO_H) continue;
+            if (py < 0 || py >= fh) continue;
             const uint8_t* a   = font->alpha + g->offset + row * g->w;
-            uint16_t*      out = fb + py * DEMO_W;
+            uint16_t*      out = fb + py * fw;
             for (int col = 0; col < g->w; col++) {
                 const int px = gx + col;
-                if (px < 0 || px >= DEMO_W || a[col] == 0) continue;
+                if (px < 0 || px >= fw || a[col] == 0) continue;
                 const unsigned al = ((unsigned)a[col] * (unsigned)opacity) >> 11;  // 0..32
                 out[px]           = blend(out[px], colour, al);
             }
         }
         x += g->adv;
     }
+}
+
+void text_draw(uint16_t* fb, const text_font_t* font, const char* s, int x, int y, uint16_t colour,
+               int opacity, int wave, uint32_t t_ms) {
+    draw(fb, DEMO_W, DEMO_H, font, s, x, y, colour, opacity, wave, t_ms);
+}
+
+void text_draw_into(uint16_t* buf, int w, int h, const text_font_t* font, const char* s, int x, int y,
+                    uint16_t colour, int opacity) {
+    draw(buf, w, h, font, s, x, y, colour, opacity, 0, 0);
 }
 
 void text_draw_centred(uint16_t* fb, const text_font_t* font, const char* s, int x, int y, uint16_t colour,

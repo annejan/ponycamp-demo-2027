@@ -36,6 +36,8 @@ typedef struct {
     float fire_pos[3];  // in metres
     float fire[3];
     float fire_radius;  // metres
+    float fog[3];       // RGB the far triangles fade to
+    float fog_start, fog_end;  // metres from the camera; fog_end 0: none
 } render_light_t;
 
 typedef struct {
