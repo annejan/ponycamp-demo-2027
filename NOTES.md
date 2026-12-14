@@ -165,6 +165,7 @@ Render time per frame (`demo_render`, one core, 400x240, PPA to
 
 | # | commit | what | result |
 |---|---|---|---|
+| 4 | 025a4fa | two cores (left and right halves), 32-bit sky writes, the 800x480 PPA overlay (text, deFEEST logo) | badge, 2026-12-14 22:51, 60 s: 22.7 fps shown, render 43.8 ms (35.1 to 58.8): sky 3.75, scene 38.74 (61.02 on one core: 1.57x), particles 0.85. Overlay on the present task 4.37 ms a frame, 0 PPA failures, 0 pictures replaced. Log: `bench/2026-12-14-build4-show-log.txt`. Short of 25 fps (40 ms) |
 | 2 | 0e303c3 | the invitation, first cut: sunset to night, 23 meshes, 1292 triangles drawn, 85 000 pixels a frame (full screen) | badge, 2026-12-14 22:29, 60 s: 14.5 fps, render 69.0 ms (55.5 to 98.5): sky 5.84, scene 61.02, particles 0.77, text 1.01. Desktop 2.36 ms. Log: `bench/2026-12-14-build2-show-log.txt`. The human: "yeah that was fun" |
 | 1 | 8429a47 | peacock bench: 1000 triangles, 1216 vertices, 128x128 texture; 1, 2, 4 copies on a grid; one core | badge, 2026-12-14 22:05, two runs, the same to 0.01 ms: see "First milestone: result". Desktop: 0.27 / 0.41 / 0.85 ms (`--bench 600`) |
 
@@ -194,6 +195,19 @@ then `./desktop/ponycamp` (keys 1-9 copies) or `--bench 600`, or
   (µs), `BENCH` lines the summary per copy count.
 
 ## Lessons for the skill
+
+- An overlay drawn by the PPA after the scale (scale-rotate-mirror an
+  ARGB8888 picture into a scratch buffer, then blend it onto the RGB565
+  framebuffer in place) cost 4.4 ms a frame on the present task for 1 or 2
+  items of up to 560x206 at 800x480, with no failed call: text at the
+  panel's resolution over a 400x240 scene. Source: main/ppa_overlay.c,
+  bench/2026-12-14-build4-show-log.txt (025a4fa). Badge: yes. Belongs:
+  port-game `references/display.md`.
+- The console can stay silent for a whole run while the app works (this
+  run wrote its log to the card and left as planned); badge_recover then
+  finds the launcher, not the app. Read the SD log before you call it a
+  hang. Source: this run, 2026-12-14 22:51. Badge: yes. Belongs: tanmatsu
+  `references/unattended.md`.
 
 - small3dlib ran 27x slower on the P4 than on a desktop (Ryzen laptop,
   -O2) for the same scene, but a plain fill of a 400x240 RGB565 frame in
