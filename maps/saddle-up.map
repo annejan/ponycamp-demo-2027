@@ -1,0 +1,11 @@
+# Saddle Up (PonyCamp 2027): ~/Projects/music/code/ponycamp_anthem.py
+bpm 128
+length 212.000000
+0   intro
+16  riff
+32  verse
+48  chorus
+64  break
+72  build
+80  drop
+96  outro
