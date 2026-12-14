@@ -102,6 +102,54 @@ int demo_scene_load(demo_scene_t* scene, uint8_t* blob, size_t size) {
 // glTF meshes turn counter-clockwise seen from outside. Mirrored in Z they
 // turn the other way, so the outward normal is -(e1 x e2); proc.c builds its
 // meshes the same way round.
+static const demo_mesh_t* sort_mesh;
+static int by_position(const void* a, const void* b) {
+    const int32_t* p = sort_mesh->vertices + *(const uint32_t*)a * 3;
+    const int32_t* q = sort_mesh->vertices + *(const uint32_t*)b * 3;
+    for (int k = 0; k < 3; k++) {
+        if (p[k] != q[k]) return p[k] < q[k] ? -1 : 1;
+    }
+    return 0;
+}
+
+// Vertices at one place that differ only in their texture coordinates (a UV
+// seam) share their normals, where the surfaces meet at less than about 60
+// degrees: a seam is not lit as an edge, and a box keeps its edges.
+static void smooth_seams(demo_mesh_t* m) {
+    const uint32_t n     = m->vertex_count;
+    uint32_t*      order = malloc(n * sizeof(uint32_t));
+    float*         sum   = malloc(n * 3 * sizeof(float));
+    if (order == NULL || sum == NULL) {
+        free(order);
+        free(sum);
+        return;
+    }
+    for (uint32_t i = 0; i < n; i++) order[i] = i;
+    sort_mesh = m;
+    qsort(order, n, sizeof(uint32_t), by_position);
+    memcpy(sum, m->vtx_normal, n * 3 * sizeof(float));
+    for (uint32_t i = 0; i < n;) {
+        uint32_t j = i + 1;
+        while (j < n && by_position(&order[i], &order[j]) == 0) j++;
+        for (uint32_t a = i; a < j; a++) {
+            const float* na = m->vtx_normal + order[a] * 3;
+            const float  la = sqrtf(na[0] * na[0] + na[1] * na[1] + na[2] * na[2]) + 1e-20f;
+            for (uint32_t b = i; b < j; b++) {
+                if (a == b) continue;
+                const float* nb = m->vtx_normal + order[b] * 3;
+                const float  lb = sqrtf(nb[0] * nb[0] + nb[1] * nb[1] + nb[2] * nb[2]) + 1e-20f;
+                if ((na[0] * nb[0] + na[1] * nb[1] + na[2] * nb[2]) / (la * lb) > 0.5f) {
+                    for (int k = 0; k < 3; k++) sum[order[a] * 3 + k] += nb[k];
+                }
+            }
+        }
+        i = j;
+    }
+    memcpy(m->vtx_normal, sum, n * 3 * sizeof(float));
+    free(order);
+    free(sum);
+}
+
 int demo_mesh_prepare(demo_mesh_t* m) {
     // Bounding sphere: the middle of the box, and the farthest vertex from it
     int32_t lo[3] = {INT32_MAX, INT32_MAX, INT32_MAX}, hi[3] = {INT32_MIN, INT32_MIN, INT32_MIN};
@@ -125,6 +173,9 @@ int demo_mesh_prepare(demo_mesh_t* m) {
     m->sphere[3] = (int32_t)sqrt(r2) + 1;
     free(m->tri_normal);
     free(m->tri_centre);
+    free(m->vtx_normal);
+    m->vtx_normal = calloc(m->vertex_count * 3, sizeof(float));
+    if (m->vtx_normal == NULL) return -1;
     m->tri_normal = malloc(m->triangle_count * 3 * sizeof(float));
     m->tri_centre = malloc(m->triangle_count * 3 * sizeof(float));
     if (m->tri_normal == NULL || m->tri_centre == NULL) return -1;
@@ -140,6 +191,18 @@ int demo_mesh_prepare(demo_mesh_t* m) {
         for (int k = 0; k < 3; k++) {
             m->tri_normal[t * 3 + k] = len > 0.0f ? n[k] / len : 0.0f;
             m->tri_centre[t * 3 + k] = (a[k] + b[k] + c[k]) / (3.0f * 512.0f);
+            // vertex normals: the sum of the faces', weighted by their area
+            for (int v = 0; v < 3; v++) m->vtx_normal[m->triangles[t * 3 + v] * 3 + k] += n[k];
+        }
+    }
+    smooth_seams(m);
+    for (uint32_t v = 0; v < m->vertex_count; v++) {
+        float*      n   = m->vtx_normal + v * 3;
+        const float len = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        if (len > 0.0f) {
+            n[0] /= len, n[1] /= len, n[2] /= len;
+        } else {
+            n[1] = 1.0f;
         }
     }
     return 0;

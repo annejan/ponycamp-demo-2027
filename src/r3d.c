@@ -1,0 +1,721 @@
+// SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+// SPDX-License-Identifier: MIT
+//
+// The renderer, made for the Tanmatsu's ESP32-P4: two cores, a little fast
+// internal RAM, a lot of slower PSRAM.
+//
+//  1. Vertices, once per frame: each object's are turned into camera space,
+//     lit (ambient, the sun, the camp fire as a point light; from normals
+//     smoothed over the triangles) and fogged, by both cores, each half of
+//     the objects.
+//  2. Triangles: culled (whole objects by their bounding sphere, back faces),
+//     cut at the near plane, set up as planes (1/w, u/w, v/w, light, fog) and
+//     sorted into tiles of the screen.
+//  3. Tiles: both cores take tiles one by one. A tile is drawn in internal
+//     RAM (colour, and float 1/w as depth: no fighting, no far limit), with
+//     the sky behind, the triangles, then the glowing particles, and goes out
+//     to the picture in PSRAM a row at a time.
+//
+// Pixels: textures perspective-correct (exact every 8 pixels, straight in
+// between), light and fog interpolated per pixel, the depth test on 1/w.
+// Conventions (rotations, units of 512 to a metre, the screen mapping) are
+// small3dlib's, which this replaces, so the scene is placed as before.
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "render.h"
+
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#include "esp_heap_caps.h"
+#define HOT IRAM_ATTR
+#define FAST_BSS
+static void* big_alloc(size_t n) {
+    return heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+static void* fast_alloc(size_t n) {
+    void* p = heap_caps_aligned_alloc(16, n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    return p != NULL ? p : heap_caps_malloc(n, MALLOC_CAP_8BIT);
+}
+#else
+#define HOT
+static void* big_alloc(size_t n) {
+    return malloc(n);
+}
+static void* fast_alloc(size_t n) {
+    return malloc(n);
+}
+#endif
+
+#define PI_F      3.14159265f
+#define UNIT      512.0f  // small3dlib's units in a metre
+#define NEAR_Z    0.25f   // metres
+#define TILE_W    80
+#define TILE_H    48
+#define TILES_X   ((DEMO_W + TILE_W - 1) / TILE_W)
+#define TILES_Y   ((DEMO_H + TILE_H - 1) / TILE_H)
+#define TILES     (TILES_X * TILES_Y)
+#define CORES     2
+#define MAX_TRIS  12000  // set up, per core
+#define MAX_BINS  60000  // triangle-in-tile entries, per core
+#define MAX_VERTS 8192   // of one mesh
+
+// ------------------------------------------------------------------ state
+
+typedef struct {
+    float x, y, z;     // camera space, metres
+    float u, v;        // texels
+    float l[3];        // light, 1.0 = the texture's own colour
+    float f[3];        // fog added, in RGB565 steps (31, 63, 31)
+} vert_t;
+
+typedef struct {
+    float sx, sy, iw, uw, vw, l[3], f[3];  // projected
+} pvert_t;
+
+// One triangle, ready to draw: three edges and the planes of its values,
+// a(x, y) = a0 + ax * (x - x0) + ay * (y - y0)
+enum { P_IW, P_UW, P_VW, P_LR, P_LG, P_LB, P_FR, P_FG, P_FB, PLANES };
+typedef struct {
+    float           ea[3], eb[3], ec[3], inv_a[3];
+    float           x0, y0;
+    float           a0[PLANES], ax[PLANES], ay[PLANES];
+    const uint16_t* tex;
+    uint16_t        tex_mask_u, tex_shift_v;
+    int16_t         bx0, by0, bx1, by1;  // pixels, included
+    uint8_t         plain;               // light exactly 1, no fog: the texel as it is
+} tri_t;
+
+typedef struct {
+    tri_t*    tris;
+    int       ntris;
+    uint16_t* bin_index;           // MAX_BINS entries: triangle numbers, tile by tile
+    int       bin_start[TILES + 1];
+    int       bin_count[TILES];
+    vert_t*   verts;               // MAX_VERTS
+    uint8_t*  vflags;              // per vertex: in front of the near plane
+    int       obj_first, obj_last; // the objects this core sets up
+    uint32_t  pixels, triangles, us;
+    uint16_t* tile_colour;         // TILE_W x TILE_H, internal RAM
+    float*    tile_depth;
+} core_t;
+
+static struct {
+    core_t                   core[CORES];
+    int                      ready;
+    // the frame
+    uint16_t*                fb;
+    const render_obj_t*      objs;
+    int                      count;
+    int                      order[RENDER_MAX_OBJECTS];  // near first
+    const render_light_t*    light;
+    const render_particle_t* parts;
+    int                      nparts;
+    float                    cam_rot[3][3];  // world to camera
+    float                    cam_pos[3];     // metres
+    float                    focal;          // 1.0 = small3dlib's 512
+    volatile int             next_tile;
+    render_background_fn     background;
+    void (*worker_start)(void (*fn)(void));
+    void (*worker_join)(void);
+    uint64_t (*clock_us)(void);
+    int                      debug;
+} R;
+
+void render_set_background(render_background_fn fn) {
+    R.background = fn;
+}
+void render_set_worker(void (*start)(void (*fn)(void)), void (*join)(void)) {
+    R.worker_start = start;
+    R.worker_join  = join;
+}
+void render_set_clock(uint64_t (*now_us)(void)) {
+    R.clock_us = now_us;
+}
+void render_set_debug(int flags) {
+    R.debug = flags;
+}
+uint32_t render_pixels_drawn(void) {
+    return R.core[0].pixels + R.core[1].pixels;
+}
+uint32_t render_triangles_drawn(void) {
+    return R.core[0].triangles + R.core[1].triangles;
+}
+uint32_t render_band_us(int band) {
+    return R.core[band & 1].us;
+}
+uint32_t render_band_pixels(int band) {
+    return R.core[band & 1].pixels;
+}
+
+static int init(void) {
+    for (int c = 0; c < CORES; c++) {
+        core_t* k      = &R.core[c];
+        k->tris        = big_alloc(sizeof(tri_t) * MAX_TRIS);
+        k->bin_index   = big_alloc(sizeof(uint16_t) * MAX_BINS);
+        k->verts       = big_alloc(sizeof(vert_t) * MAX_VERTS);
+        k->vflags      = big_alloc(MAX_VERTS);
+        k->tile_colour = fast_alloc(sizeof(uint16_t) * TILE_W * TILE_H);
+        k->tile_depth  = fast_alloc(sizeof(float) * TILE_W * TILE_H);
+        if (!k->tris || !k->bin_index || !k->verts || !k->vflags || !k->tile_colour || !k->tile_depth) return -1;
+    }
+    R.ready = 1;
+    return 0;
+}
+
+// ---------------------------------------------------------------- matrices
+
+// small3dlib's S3L_makeRotationMatrixZXY in floats: out = A * in, A[out][in],
+// angles in 512 to a turn
+static void rotation(const int32_t rot[3], float A[3][3]) {
+    const float bx = -rot[0] * (2 * PI_F / 512), by = -rot[1] * (2 * PI_F / 512), bz = -rot[2] * (2 * PI_F / 512);
+    const float sx = sinf(bx), sy = sinf(by), sz = sinf(bz), cx = cosf(bx), cy = cosf(by), cz = cosf(bz);
+    A[0][0] = cy * cz + sy * sx * sz;
+    A[0][1] = cz * sy * sx - cy * sz;
+    A[0][2] = cx * sy;
+    A[1][0] = cx * sz;
+    A[1][1] = cx * cz;
+    A[1][2] = -sx;
+    A[2][0] = cy * sx * sz - cz * sy;
+    A[2][1] = cy * cz * sx + sy * sz;
+    A[2][2] = cy * cx;
+}
+
+void render_camera(const render_cam_t* cam) {
+    float A[3][3];
+    rotation(cam->rot, A);
+    // the inverse of a rotation is its transpose
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) R.cam_rot[i][j] = A[j][i];
+    for (int k = 0; k < 3; k++) R.cam_pos[k] = cam->pos[k] / UNIT;
+    R.focal = (cam->focal > 0 ? cam->focal : 512) / UNIT;
+}
+
+static inline void to_camera(const float w[3], float out[3]) {
+    const float d[3] = {w[0] - R.cam_pos[0], w[1] - R.cam_pos[1], w[2] - R.cam_pos[2]};
+    for (int i = 0; i < 3; i++) out[i] = R.cam_rot[i][0] * d[0] + R.cam_rot[i][1] * d[1] + R.cam_rot[i][2] * d[2];
+}
+
+// small3dlib's screen: x = W/2 + x/z * f * W/2, y = H/2 - y/z * f * W/2
+#define HALF_W (DEMO_W * 0.5f)
+#define HALF_H (DEMO_H * 0.5f)
+
+int render_project(const float p[3], int* x, int* y, int32_t* depth) {
+    float c[3];
+    to_camera(p, c);
+    if (c[2] <= NEAR_Z) return 0;
+    const float k = R.focal * HALF_W / c[2];
+    *x            = (int)floorf(HALF_W + c[0] * k);
+    *y            = (int)floorf(HALF_H - c[1] * k);
+    *depth        = (int32_t)(c[2] * UNIT);
+    return 1;
+}
+
+// ---------------------------------------------------------------- vertices
+
+static int sphere_visible(const render_obj_t* o, const float A[3][3], float sc) {
+    const demo_mesh_t* m  = o->mesh;
+    const float        lc[3] = {m->sphere[0] * sc, m->sphere[1] * sc, m->sphere[2] * sc};
+    float              w[3], c[3];
+    for (int i = 0; i < 3; i++) w[i] = o->pos[i] / UNIT + A[i][0] * lc[0] + A[i][1] * lc[1] + A[i][2] * lc[2];
+    to_camera(w, c);
+    const float r = m->sphere[3] * sc;
+    // |x| <= z / f, |y| <= z * (H/W) / f
+    const float kx = 1.0f / R.focal, ky = (HALF_H / HALF_W) / R.focal;
+    if (c[2] < NEAR_Z - r) return 0;
+    const float nx = sqrtf(1 + kx * kx), ny = sqrtf(1 + ky * ky);
+    if (c[0] - kx * c[2] > r * nx || -c[0] - kx * c[2] > r * nx) return 0;
+    if (c[1] - ky * c[2] > r * ny || -c[1] - ky * c[2] > r * ny) return 0;
+    return 1;
+}
+
+static inline float clamp01(float v) {
+    return v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
+}
+
+// Light and fog of one vertex, at world position w with world normal n
+static void shade(const render_obj_t* o, const float w[3], const float n[3], float dist, vert_t* v) {
+    const render_light_t* L = R.light;
+    float                 d = n[0] * L->sun_dir[0] + n[1] * L->sun_dir[1] + n[2] * L->sun_dir[2];
+    if (o->two_sided && d < 0.0f) d = -d;
+    if (d < 0.0f) d = 0.0f;
+    float r = L->ambient[0] + L->sun[0] * d, g = L->ambient[1] + L->sun[1] * d, b = L->ambient[2] + L->sun[2] * d;
+    if (L->fire_radius > 0.0f) {
+        const float dx = L->fire_pos[0] - w[0], dy = L->fire_pos[1] - w[1], dz = L->fire_pos[2] - w[2];
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < L->fire_radius * L->fire_radius) {
+            const float dl  = sqrtf(d2) + 1e-3f;
+            float       att = 1.0f - dl / L->fire_radius;
+            att *= att;
+            float nf = (n[0] * dx + n[1] * dy + n[2] * dz) / dl;
+            if (o->two_sided && nf < 0.0f) nf = -nf;
+            nf = 0.35f + 0.65f * (nf > 0.0f ? nf : 0.0f);
+            r += L->fire[0] * att * nf;
+            g += L->fire[1] * att * nf;
+            b += L->fire[2] * att * nf;
+        }
+    }
+    float fog = 0.0f;
+    if (L->fog_end > 0.0f) fog = clamp01((dist - L->fog_start) / (L->fog_end - L->fog_start));
+    v->l[0] = r * (1.0f - fog);
+    v->l[1] = g * (1.0f - fog);
+    v->l[2] = b * (1.0f - fog);
+    v->f[0] = L->fog[0] * fog * 31.0f;
+    v->f[1] = L->fog[1] * fog * 63.0f;
+    v->f[2] = L->fog[2] * fog * 31.0f;
+}
+
+// ---------------------------------------------------------------- triangles
+
+static void project(const vert_t* v, pvert_t* p) {
+    const float iw = 1.0f / v->z;
+    const float k  = R.focal * HALF_W * iw;
+    p->sx          = HALF_W + v->x * k;
+    p->sy          = HALF_H - v->y * k;
+    p->iw          = iw;
+    p->uw          = v->u * iw;
+    p->vw          = v->v * iw;
+    for (int c = 0; c < 3; c++) p->l[c] = v->l[c], p->f[c] = v->f[c];
+}
+
+static void lerp_vert(const vert_t* a, const vert_t* b, float t, vert_t* o) {
+    o->x = a->x + (b->x - a->x) * t;
+    o->y = a->y + (b->y - a->y) * t;
+    o->z = a->z + (b->z - a->z) * t;
+    o->u = a->u + (b->u - a->u) * t;
+    o->v = a->v + (b->v - a->v) * t;
+    for (int c = 0; c < 3; c++) {
+        o->l[c] = a->l[c] + (b->l[c] - a->l[c]) * t;
+        o->f[c] = a->f[c] + (b->f[c] - a->f[c]) * t;
+    }
+}
+
+static void setup(core_t* k, const pvert_t* p0, const pvert_t* p1, const pvert_t* p2, const demo_mesh_t* m,
+                  int emissive, int cull) {
+    // small3dlib's winding: (y1-y0)(x2-x1) - (x1-x0)(y2-y1) < 0 is a back face
+    // for culling mode 2. That is the negative of the area below.
+    float area = (p1->sx - p0->sx) * (p2->sy - p0->sy) - (p2->sx - p0->sx) * (p1->sy - p0->sy);
+    if (cull && area > 0.0f) return;
+    if (area > 0.0f) {  // two-sided, seen from behind: turn it
+        const pvert_t* t = p1;
+        p1               = p2;
+        p2               = t;
+        area             = -area;
+    }
+    area = -area;  // now positive
+    if (area < 1e-6f) return;
+    float bx0 = fminf(p0->sx, fminf(p1->sx, p2->sx)), bx1 = fmaxf(p0->sx, fmaxf(p1->sx, p2->sx));
+    float by0 = fminf(p0->sy, fminf(p1->sy, p2->sy)), by1 = fmaxf(p0->sy, fmaxf(p1->sy, p2->sy));
+    if (bx1 < 0.0f || by1 < 0.0f || bx0 >= DEMO_W || by0 >= DEMO_H) return;
+    if (k->ntris >= MAX_TRIS) return;
+    tri_t*         t = &k->tris[k->ntris];
+    const pvert_t* v[3] = {p0, p2, p1};  // turned so that the edges below are >= 0 inside
+    // E_ij(x, y) = (y - yi)(xj - xi) - (x - xi)(yj - yi): A x + B y + C
+    for (int e = 0; e < 3; e++) {
+        const pvert_t* a = v[e];
+        const pvert_t* b = v[(e + 1) % 3];
+        t->ea[e]         = a->sy - b->sy;
+        t->eb[e]         = b->sx - a->sx;
+        t->ec[e]         = a->sx * b->sy - a->sy * b->sx;
+        t->inv_a[e]      = t->ea[e] != 0.0f ? 1.0f / t->ea[e] : 0.0f;
+    }
+    // Planes from p0, p1, p2
+    const float dx1 = p1->sx - p0->sx, dy1 = p1->sy - p0->sy, dx2 = p2->sx - p0->sx, dy2 = p2->sy - p0->sy;
+    const float inv = 1.0f / (dx1 * dy2 - dx2 * dy1);
+    const float a0[PLANES] = {p0->iw, p0->uw, p0->vw, p0->l[0], p0->l[1], p0->l[2], p0->f[0], p0->f[1], p0->f[2]};
+    const float a1[PLANES] = {p1->iw, p1->uw, p1->vw, p1->l[0], p1->l[1], p1->l[2], p1->f[0], p1->f[1], p1->f[2]};
+    const float a2[PLANES] = {p2->iw, p2->uw, p2->vw, p2->l[0], p2->l[1], p2->l[2], p2->f[0], p2->f[1], p2->f[2]};
+    t->x0 = p0->sx;
+    t->y0 = p0->sy;
+    int plain = emissive;
+    for (int i = 0; i < PLANES; i++) {
+        const float d1 = a1[i] - a0[i], d2 = a2[i] - a0[i];
+        t->a0[i]       = a0[i];
+        t->ax[i]       = (d1 * dy2 - d2 * dy1) * inv;
+        t->ay[i]       = (d2 * dx1 - d1 * dx2) * inv;
+    }
+    if (!emissive) {
+        plain = 1;
+        for (int i = P_LR; i < PLANES; i++) {
+            const float want = i <= P_LB ? 1.0f : 0.0f;
+            if (fabsf(a0[i] - want) > 0.002f || fabsf(a1[i] - want) > 0.002f || fabsf(a2[i] - want) > 0.002f) plain = 0;
+        }
+    }
+    t->plain       = (uint8_t)plain;
+    t->tex         = m->texels;
+    t->tex_mask_u  = (uint16_t)(m->tex_w - 1);
+    t->tex_shift_v = (uint16_t)(31 - __builtin_clz(m->tex_w));
+    t->bx0         = (int16_t)fmaxf(0.0f, floorf(bx0));
+    t->by0         = (int16_t)fmaxf(0.0f, floorf(by0));
+    t->bx1         = (int16_t)fminf(DEMO_W - 1, ceilf(bx1));
+    t->by1         = (int16_t)fminf(DEMO_H - 1, ceilf(by1));
+    k->ntris++;
+}
+
+// One object's triangles, from its vertices in k->verts
+static void object_triangles(core_t* k, const render_obj_t* o) {
+    const demo_mesh_t* m        = o->mesh;
+    const int          cull     = !o->two_sided;
+    const int          emissive = o->emissive;
+    for (uint32_t t = 0; t < m->triangle_count; t++) {
+        const uint16_t* ix = &m->triangles[t * 3];
+        const int       in = k->vflags[ix[0]] + k->vflags[ix[1]] + k->vflags[ix[2]];
+        if (in == 0) continue;
+        if (in == 3) {
+            pvert_t p[3];
+            for (int i = 0; i < 3; i++) project(&k->verts[ix[i]], &p[i]);
+            setup(k, &p[0], &p[1], &p[2], m, emissive, cull);
+            continue;
+        }
+        // Cut at the near plane: one or two triangles
+        vert_t poly[4];
+        int    n = 0;
+        for (int i = 0; i < 3; i++) {
+            const vert_t* a  = &k->verts[ix[i]];
+            const vert_t* b  = &k->verts[ix[(i + 1) % 3]];
+            const int     ai = a->z >= NEAR_Z, bi = b->z >= NEAR_Z;
+            if (ai) poly[n++] = *a;
+            if (ai != bi) lerp_vert(a, b, (NEAR_Z - a->z) / (b->z - a->z), &poly[n++]);
+        }
+        pvert_t p[4];
+        for (int i = 0; i < n; i++) project(&poly[i], &p[i]);
+        for (int i = 2; i < n; i++) setup(k, &p[0], &p[i - 1], &p[i], m, emissive, cull);
+    }
+}
+
+static void object_vertices(core_t* k, const render_obj_t* o) {
+    const demo_mesh_t* m  = o->mesh;
+    const float        sc = o->scale / UNIT / UNIT;  // mesh units to metres
+    float              A[3][3];
+    rotation(o->rot, A);
+    if (!sphere_visible(o, A, sc)) return;
+    if (m->vertex_count > MAX_VERTS) return;
+    const float pos[3] = {o->pos[0] / UNIT, o->pos[1] / UNIT, o->pos[2] / UNIT};
+    const float tw = (float)m->tex_w / UNIT, th = (float)m->tex_h / UNIT;  // uv units to texels
+    for (uint32_t i = 0; i < m->vertex_count; i++) {
+        const int32_t* p  = &m->vertices[i * 3];
+        const float    l[3] = {p[0] * sc, p[1] * sc, p[2] * sc};
+        float          w[3], n[3];
+        const float*   ln = &m->vtx_normal[i * 3];
+        for (int r = 0; r < 3; r++) {
+            w[r] = pos[r] + A[r][0] * l[0] + A[r][1] * l[1] + A[r][2] * l[2];
+            n[r] = A[r][0] * ln[0] + A[r][1] * ln[1] + A[r][2] * ln[2];
+        }
+        vert_t* v = &k->verts[i];
+        float   c[3];
+        to_camera(w, c);
+        v->x = c[0], v->y = c[1], v->z = c[2];
+        k->vflags[i] = v->z >= NEAR_Z;
+        v->u         = m->uvs[i * 2] * tw;
+        v->v         = m->uvs[i * 2 + 1] * th;
+        if (o->emissive) {
+            v->l[0] = v->l[1] = v->l[2] = 1.0f;
+            v->f[0] = v->f[1] = v->f[2] = 0.0f;
+        } else {
+            shade(o, w, n, sqrtf(v->x * v->x + v->y * v->y + v->z * v->z), v);
+        }
+    }
+    object_triangles(k, o);
+}
+
+// Bins: which triangles touch which tile, in drawing order
+static void bin(core_t* k) {
+    memset(k->bin_count, 0, sizeof(k->bin_count));
+    for (int i = 0; i < k->ntris; i++) {
+        const tri_t* t = &k->tris[i];
+        for (int ty = t->by0 / TILE_H; ty <= t->by1 / TILE_H; ty++)
+            for (int tx = t->bx0 / TILE_W; tx <= t->bx1 / TILE_W; tx++) k->bin_count[ty * TILES_X + tx]++;
+    }
+    int total = 0;
+    for (int i = 0; i < TILES; i++) {
+        k->bin_start[i] = total;
+        total += k->bin_count[i];
+    }
+    k->bin_start[TILES] = total;
+    if (total > MAX_BINS) {  // too many: drop the latest triangles
+        k->ntris /= 2;
+        bin(k);
+        return;
+    }
+    int fill[TILES];
+    memcpy(fill, k->bin_start, sizeof(fill));
+    for (int i = 0; i < k->ntris; i++) {
+        const tri_t* t = &k->tris[i];
+        for (int ty = t->by0 / TILE_H; ty <= t->by1 / TILE_H; ty++)
+            for (int tx = t->bx0 / TILE_W; tx <= t->bx1 / TILE_W; tx++)
+                k->bin_index[fill[ty * TILES_X + tx]++] = (uint16_t)i;
+    }
+}
+
+// ---------------------------------------------------------------- pixels
+
+static HOT void draw_tri(core_t* k, const tri_t* t, int tx0, int ty0) {
+    const int x_lo = tx0, x_hi = tx0 + TILE_W - 1 < DEMO_W - 1 ? tx0 + TILE_W - 1 : DEMO_W - 1;
+    const int y_lo = t->by0 > ty0 ? t->by0 : ty0;
+    int       y_hi = t->by1 < ty0 + TILE_H - 1 ? t->by1 : ty0 + TILE_H - 1;
+    if (y_hi > DEMO_H - 1) y_hi = DEMO_H - 1;
+    const uint16_t* tex   = t->tex;
+    const uint32_t  mask  = t->tex_mask_u;
+    const uint32_t  shift = t->tex_shift_v;
+    const int       no_tex = R.debug & RENDER_DEBUG_NO_TEXTURE;
+    const int       plain  = t->plain || (R.debug & RENDER_DEBUG_NO_LIGHT);
+    int             drawn  = 0;
+    for (int y = y_lo; y <= y_hi; y++) {
+        const float py = y + 0.5f;
+        // bounds on the pixel centre c = x + 0.5
+        float lo = x_lo + 0.5f, hi = x_hi + 0.5f;
+        int   empty = 0;
+        for (int e = 0; e < 3; e++) {
+            const float rest = t->eb[e] * py + t->ec[e];
+            if (t->ea[e] > 0.0f) {
+                const float b = -rest * t->inv_a[e];  // c >= b
+                if (b > lo) lo = b;
+            } else if (t->ea[e] < 0.0f) {
+                const float b = -rest * t->inv_a[e];  // c <= b
+                if (b < hi) hi = b;
+            } else if (rest < 0.0f) {
+                empty = 1;
+            }
+        }
+        if (empty) continue;
+        int xs = (int)ceilf(lo - 0.5f);
+        int xe = (int)floorf(hi - 0.5f);
+        if (xs < x_lo) xs = x_lo;
+        if (xe > x_hi) xe = x_hi;
+        if (xs > xe) continue;
+
+        const float     fx  = xs + 0.5f - t->x0, fy = py - t->y0;
+        float           iw  = t->a0[P_IW] + t->ax[P_IW] * fx + t->ay[P_IW] * fy;
+        float           uw  = t->a0[P_UW] + t->ax[P_UW] * fx + t->ay[P_UW] * fy;
+        float           vw  = t->a0[P_VW] + t->ax[P_VW] * fx + t->ay[P_VW] * fy;
+        const float     diw = t->ax[P_IW], duw = t->ax[P_UW], dvw = t->ax[P_VW];
+        int32_t         lr = 0, lg = 0, lb = 0, fr = 0, fg = 0, fb = 0, dlr = 0, dlg = 0, dlb = 0, dfr = 0, dfg = 0, dfb = 0;
+        if (!plain) {
+            lr  = (int32_t)((t->a0[P_LR] + t->ax[P_LR] * fx + t->ay[P_LR] * fy) * 65536.0f);
+            lg  = (int32_t)((t->a0[P_LG] + t->ax[P_LG] * fx + t->ay[P_LG] * fy) * 65536.0f);
+            lb  = (int32_t)((t->a0[P_LB] + t->ax[P_LB] * fx + t->ay[P_LB] * fy) * 65536.0f);
+            fr  = (int32_t)((t->a0[P_FR] + t->ax[P_FR] * fx + t->ay[P_FR] * fy) * 65536.0f);
+            fg  = (int32_t)((t->a0[P_FG] + t->ax[P_FG] * fx + t->ay[P_FG] * fy) * 65536.0f);
+            fb  = (int32_t)((t->a0[P_FB] + t->ax[P_FB] * fx + t->ay[P_FB] * fy) * 65536.0f);
+            dlr = (int32_t)(t->ax[P_LR] * 65536.0f);
+            dlg = (int32_t)(t->ax[P_LG] * 65536.0f);
+            dlb = (int32_t)(t->ax[P_LB] * 65536.0f);
+            dfr = (int32_t)(t->ax[P_FR] * 65536.0f);
+            dfg = (int32_t)(t->ax[P_FG] * 65536.0f);
+            dfb = (int32_t)(t->ax[P_FB] * 65536.0f);
+        }
+        uint16_t* crow = k->tile_colour + (y - ty0) * TILE_W - tx0;
+        float*    zrow = k->tile_depth + (y - ty0) * TILE_W - tx0;
+        // Texture coordinates exact at the ends of runs of 8, straight between
+        float     w0   = 1.0f / iw;
+        int32_t   u    = (int32_t)(uw * w0 * 65536.0f), v = (int32_t)(vw * w0 * 65536.0f);
+        for (int x = xs; x <= xe;) {
+            const int   run = xe - x + 1 < 8 ? xe - x + 1 : 8;
+            const float iw1 = iw + diw * run;
+            const float w1  = 1.0f / iw1;
+            const int32_t u1 = (int32_t)((uw + duw * run) * w1 * 65536.0f);
+            const int32_t v1 = (int32_t)((vw + dvw * run) * w1 * 65536.0f);
+            const int32_t du = (u1 - u) / run, dv = (v1 - v) / run;
+            for (int i = 0; i < run; i++, x++) {
+                if (iw > zrow[x]) {
+                    zrow[x] = iw;
+                    drawn++;
+                    uint32_t tx;
+                    if (no_tex) {
+                        tx = 0x8410;
+                    } else {
+                        tx = tex[((((uint32_t)v >> 16) & mask) << shift) | (((uint32_t)u >> 16) & mask)];
+                    }
+                    if (plain) {
+                        crow[x] = (uint16_t)tx;
+                    } else {
+                        int32_t r = (int32_t)(((int64_t)(tx >> 11) * lr + fr) >> 16);
+                        int32_t g = (int32_t)(((int64_t)((tx >> 5) & 63) * lg + fg) >> 16);
+                        int32_t b = (int32_t)(((int64_t)(tx & 31) * lb + fb) >> 16);
+                        r         = r < 0 ? 0 : r > 31 ? 31 : r;
+                        g         = g < 0 ? 0 : g > 63 ? 63 : g;
+                        b         = b < 0 ? 0 : b > 31 ? 31 : b;
+                        crow[x]   = (uint16_t)(r << 11 | g << 5 | b);
+                    }
+                }
+                iw += diw;
+                u += du;
+                v += dv;
+                lr += dlr, lg += dlg, lb += dlb, fr += dfr, fg += dfg, fb += dfb;
+            }
+            uw += duw * run;
+            vw += dvw * run;
+            iw = iw1;
+            u  = u1;
+            v  = v1;
+        }
+    }
+    k->pixels += (uint32_t)drawn;
+    k->triangles++;
+}
+
+static inline uint16_t add565(uint16_t a, uint32_t r, uint32_t g, uint32_t b) {
+    r += a >> 11;
+    g += (a >> 5) & 63;
+    b += a & 31;
+    if (r > 31) r = 31;
+    if (g > 63) g = 63;
+    if (b > 31) b = 31;
+    return (uint16_t)(r << 11 | g << 5 | b);
+}
+
+static void draw_particles(core_t* k, int tx0, int ty0, int tw, int th) {
+    for (int i = 0; i < R.nparts; i++) {
+        const render_particle_t* q = &R.parts[i];
+        float                    c[3];
+        if (q->strength == 0) continue;
+        to_camera(q->pos, c);
+        if (c[2] <= NEAR_Z) continue;
+        const float s   = R.focal * HALF_W / c[2];
+        const int   sx  = (int)(HALF_W + c[0] * s), sy = (int)(HALF_H - c[1] * s);
+        int         rad = (int)(q->size * s);
+        if (rad < 1) rad = 1;
+        if (rad > 24 * DEMO_W / 400) rad = 24 * DEMO_W / 400;
+        if (sx + rad < tx0 || sx - rad >= tx0 + tw || sy + rad < ty0 || sy - rad >= ty0 + th) continue;
+        const float    iw = 1.0f / c[2];
+        const uint32_t cr = q->colour >> 11, cg = (q->colour >> 5) & 63, cb = q->colour & 31;
+        const int      r2 = rad * rad;
+        for (int dy = -rad; dy <= rad; dy++) {
+            const int py = sy + dy;
+            if (py < ty0 || py >= ty0 + th) continue;
+            for (int dx = -rad; dx <= rad; dx++) {
+                const int px = sx + dx;
+                const int d2 = dx * dx + dy * dy;
+                if (px < tx0 || px >= tx0 + tw || d2 > r2) continue;
+                const int o = (py - ty0) * TILE_W + (px - tx0);
+                if (iw < k->tile_depth[o]) continue;
+                const uint32_t a = (uint32_t)q->strength * (uint32_t)(r2 - d2) / (uint32_t)r2;
+                k->tile_colour[o] = add565(k->tile_colour[o], cr * a >> 8, cg * a >> 8, cb * a >> 8);
+            }
+        }
+    }
+}
+
+static void draw_tiles(core_t* k) {
+    for (;;) {
+        const int tile = __atomic_fetch_add(&R.next_tile, 1, __ATOMIC_RELAXED);
+        if (tile >= TILES) break;
+        const int tx0 = (tile % TILES_X) * TILE_W, ty0 = (tile / TILES_X) * TILE_H;
+        const int tw  = DEMO_W - tx0 < TILE_W ? DEMO_W - tx0 : TILE_W;
+        const int th  = DEMO_H - ty0 < TILE_H ? DEMO_H - ty0 : TILE_H;
+        for (int i = 0; i < TILE_W * TILE_H; i++) k->tile_depth[i] = 0.0f;
+        if (R.background != NULL) {
+            R.background(k->tile_colour, TILE_W, tx0, ty0, tw, th);
+        } else {
+            memset(k->tile_colour, 0, sizeof(uint16_t) * TILE_W * TILE_H);
+        }
+        if (!(R.debug & RENDER_DEBUG_NO_PIXEL)) {
+            for (int c = 0; c < CORES; c++) {
+                const core_t* src = &R.core[c];
+                for (int b = src->bin_start[tile]; b < src->bin_start[tile + 1]; b++) {
+                    draw_tri(k, &src->tris[src->bin_index[b]], tx0, ty0);
+                }
+            }
+        }
+        draw_particles(k, tx0, ty0, tw, th);
+        for (int y = 0; y < th; y++) {
+            memcpy(R.fb + (ty0 + y) * DEMO_W + tx0, k->tile_colour + y * TILE_W, sizeof(uint16_t) * tw);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- frame
+
+static void core_setup(int c) {
+    core_t* k = &R.core[c];
+    k->ntris  = 0;
+    for (int i = k->obj_first; i < k->obj_last; i++) object_vertices(k, &R.objs[R.order[i]]);
+    bin(k);
+}
+
+static uint64_t now(void) {
+    return R.clock_us ? R.clock_us() : 0;
+}
+
+static void phase_setup_1(void) {
+    const uint64_t t0 = now();
+    core_setup(1);
+    R.core[1].us = (uint32_t)(now() - t0);
+}
+static void phase_tiles_1(void) {
+    const uint64_t t0 = now();
+    draw_tiles(&R.core[1]);
+    R.core[1].us += (uint32_t)(now() - t0);
+}
+
+// Near first, so that the depth test turns away hidden pixels before they
+// are made; big things (the ground, the mesas) last, everything stands on
+// or before them.
+static float sort_key[RENDER_MAX_OBJECTS];
+static int   by_key(const void* a, const void* b) {
+    const float d = sort_key[*(const int*)a] - sort_key[*(const int*)b];
+    return d < 0 ? -1 : d > 0;
+}
+
+void render_frame(uint16_t* out, const render_obj_t* objs, int count, const render_light_t* l) {
+    if (!R.ready && init() != 0) return;
+    if (count > RENDER_MAX_OBJECTS) count = RENDER_MAX_OBJECTS;
+    R.fb    = out;
+    R.objs  = objs;
+    R.count = count;
+    R.light = l;
+    for (int i = 0; i < count; i++) {
+        const render_obj_t* o  = &objs[i];
+        const float         dx = o->pos[0] / UNIT - R.cam_pos[0], dz = o->pos[2] / UNIT - R.cam_pos[2];
+        const float         r  = o->mesh->sphere[3] * (o->scale / UNIT / UNIT);
+        sort_key[i]            = dx * dx + dz * dz + (r > 12.0f ? 1e6f : 0.0f);
+        R.order[i]             = i;
+    }
+    qsort(R.order, (size_t)count, sizeof(int), by_key);
+    // Split the objects between the cores by their triangles
+    uint32_t total = 0, half = 0;
+    for (int i = 0; i < count; i++) total += objs[i].mesh->triangle_count;
+    int split = 0;
+    while (split < count && half + objs[R.order[split]].mesh->triangle_count / 2 < total / 2) {
+        half += objs[R.order[split]].mesh->triangle_count;
+        split++;
+    }
+    R.core[0].obj_first = 0;
+    R.core[0].obj_last  = split;
+    R.core[1].obj_first = split;
+    R.core[1].obj_last  = count;
+    for (int c = 0; c < CORES; c++) R.core[c].pixels = R.core[c].triangles = 0;
+
+    uint64_t t0 = now();
+    if (R.worker_start) {
+        R.worker_start(phase_setup_1);
+        core_setup(0);
+        R.core[0].us = (uint32_t)(now() - t0);
+        R.worker_join();
+    } else {
+        core_setup(0);
+        R.core[0].us = (uint32_t)(now() - t0);
+        phase_setup_1();
+    }
+    R.next_tile = 0;
+    t0          = now();
+    if (R.worker_start) {
+        R.worker_start(phase_tiles_1);
+        draw_tiles(&R.core[0]);
+        R.core[0].us += (uint32_t)(now() - t0);
+        R.worker_join();
+    } else {
+        draw_tiles(&R.core[0]);
+        R.core[0].us += (uint32_t)(now() - t0);
+        phase_tiles_1();
+    }
+    R.parts  = NULL;
+    R.nparts = 0;
+}
+
+void render_set_particles(const render_particle_t* parts, int count) {
+    R.parts  = parts;
+    R.nparts = count;
+}

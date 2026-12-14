@@ -200,28 +200,37 @@ static struct {
     uint8_t  glow_core[SKY_GLOW * SKY_GLOW + 1];
 } sky;
 
-static void sky_paint(uint16_t* fb, int x0, int x1) {
-    for (int y = 0; y < sky.rows; y++) {
+static void sky_paint(uint16_t* buf, int stride, int x0, int y0, int w, int h) {
+    const int rows = sky.rows < y0 + h ? sky.rows : y0 + h;
+    for (int y = y0; y < rows; y++) {
         const uint32_t pair = sky.row_pair[y];
-        uint32_t*      row  = (uint32_t*)(fb + y * DEMO_W);
-        for (int x = x0 / 2; x < x1 / 2; x++) row[x] = pair;
+        uint16_t*      row  = buf + (y - y0) * stride;
+        // x0 is even (tiles are): the pair's first pixel goes to even columns
+        uint32_t* row32 = (uint32_t*)row;
+        for (int x = 0; x < w / 2; x++) row32[x] = pair;
+        if (w & 1) row[w - 1] = (uint16_t)pair;
     }
+#ifdef SKY_HOLE_TEST  // rows the ground must cover: magenta, to find holes
+    for (int y = rows > y0 ? rows : y0; y < y0 + h; y++)
+        for (int x = 0; x < w; x++) buf[(y - y0) * stride + x] = 0xF81F;
+#endif
     for (int i = 0; i < sky.nstar; i++) {
-        if (sky.star[i].x >= x0 && sky.star[i].x < x1) fb[sky.star[i].y * DEMO_W + sky.star[i].x] = sky.star[i].c;
+        const int sx = sky.star[i].x - x0, sy = sky.star[i].y - y0;
+        if (sx >= 0 && sx < w && sy >= 0 && sy < h && sky.star[i].y < rows) buf[sy * stride + sx] = sky.star[i].c;
     }
     if (!sky.sun_on) return;
     // core: (1, 0.85, 0.55), glow: (1, 0.6, 0.3), in RGB565 steps
     static const int core[3] = {31, 54, 17}, glow[3] = {31, 38, 9};
     for (int dy = -SKY_GLOW; dy <= SKY_GLOW; dy++) {
         const int py = sky.sun_y + dy;
-        if (py < 0 || py >= DEMO_H) continue;
+        if (py < y0 || py >= rows) continue;
         for (int dx = -SKY_GLOW; dx <= SKY_GLOW; dx++) {
             const int px = sky.sun_x + dx;
             const int d2 = dx * dx + dy * dy;
-            if (px < x0 || px >= x1 || d2 > SKY_GLOW * SKY_GLOW) continue;
+            if (px < x0 || px >= x0 + w || d2 > SKY_GLOW * SKY_GLOW) continue;
             const int  k  = sky.glow_k[d2];
             const int* to = sky.glow_core[d2] ? core : glow;
-            uint16_t*  o  = fb + py * DEMO_W + px;
+            uint16_t*  o  = buf + (py - y0) * stride + (px - x0);
             const int  r = *o >> 11, g = (*o >> 5) & 63, b = *o & 31;
             *o = (uint16_t)((r + ((to[0] - r) * k >> 8)) << 11 | (g + ((to[1] - g) * k >> 8)) << 5 |
                             (b + ((to[2] - b) * k >> 8)));
@@ -545,11 +554,10 @@ void demo_render(uint16_t* fb, uint32_t t_ms) {
     }
 
     t0 = now();
+    render_set_particles(parts, fire_particles(t, fire));
     render_frame(fb, objs, nobj, &light);
-    t1           = now();
-    stages.scene = (uint32_t)(t1 - t0);
-    render_particles(fb, parts, fire_particles(t, fire));
-    t0               = now();
-    stages.particles = (uint32_t)(t0 - t1);
+    t1               = now();
+    stages.scene     = (uint32_t)(t1 - t0);
+    stages.particles = 0;  // drawn in the tiles, with the scene
     stages.text      = 0;  // the overlay draws the text: demo_overlay
 }

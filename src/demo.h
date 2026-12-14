@@ -31,6 +31,7 @@ typedef struct {
     const uint16_t* texels;      // RGB565, tex_w * tex_h
     int32_t         center[3];   // middle of the bounding box, before centring
     int32_t         size[3];     // extent of the bounding box
+    float*          vtx_normal;  // per vertex, smoothed over its triangles (demo_mesh_prepare)
     int32_t         sphere[4];   // bounding sphere of the vertices: centre, radius (demo_mesh_prepare)
     float*          tri_normal;  // per triangle, unit length, outwards
     float*          tri_centre;  // per triangle, in metres of the mesh

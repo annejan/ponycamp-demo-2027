@@ -3,9 +3,7 @@
 idf_component_register(
 	SRCS
 		"main.c"
-		"../src/render.c"
-		"../src/render_core.c"
-		"../src/render_core_b.c"
+		"../src/r3d.c"
 		"../src/scene.c"
 		"../src/bench.c"
 		"../src/proc.c"

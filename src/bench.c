@@ -42,8 +42,19 @@ static void sky(uint16_t* out) {
     }
 }
 
+// The bench's background: a dark blue gradient
+static void bench_background(uint16_t* buf, int stride, int x0, int y0, int w, int h) {
+    (void)x0;
+    for (int y = 0; y < h; y++) {
+        const int      yy = y0 + y;
+        const unsigned r = 2 + yy * 6 / DEMO_H, g = 4 + yy * 14 / DEMO_H, b = 10 + yy * 10 / DEMO_H;
+        const uint16_t c = (uint16_t)(r << 11 | g << 5 | b);
+        for (int x = 0; x < w; x++) buf[y * stride + x] = c;
+    }
+}
+
 void bench_render(uint16_t* out, uint32_t t_ms) {
-    render_set_background(NULL);
+    render_set_background(bench_background);
     sky(out);
     const demo_mesh_t* m    = &scene->meshes[mesh_index];
     const int32_t      span = m->size[0] > m->size[2] ? m->size[0] : m->size[2];  // turning
