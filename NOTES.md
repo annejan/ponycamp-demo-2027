@@ -202,6 +202,26 @@ then `./desktop/ponycamp` (keys 1-9 copies) or `--bench 600`, or
 
 ## Lessons for the skill
 
+- small3dlib (c986e9b) with S3L_NEAR_CROSS_STRATEGY 2 or 3 splits a
+  triangle that the near plane cuts into two, but S3L_drawScene tests only
+  the first part against the screen and drops the second with it
+  (small3dlib.h:2882): holes in the ground at the bottom of the picture.
+  Rare on a full screen, common once the screen is drawn in parts. Fix
+  without changing the library: a scene loop of your own from its parts
+  (_S3L_projectTriangle, S3L_drawTriangle), testing each part; the same
+  loop can skip a model whose bounding sphere is out of view. Source:
+  src/render_core.c draw_models (9c8e8dc). Badge: no (desktop, every
+  100 ms of the show). Belongs: port-game `references/symptoms/5-picture.md`.
+- Two small3dlib instances in one program: build the header twice, the
+  second time after a header of `#define S3L_x S3Lb_x` for every external
+  symbol (src/s3l_rename_b.h, made from `nm`). Each instance draws one
+  half of the screen with its own projection: twice the focal length and
+  a shear in camera space (`x += 0.5 z`, an exact 256 in its fixed point)
+  that puts the half's centre at its edge. The halves meet without a seam;
+  the threaded output equals the sequential one byte for byte. Source:
+  src/render_core.c (9fa835f). Badge: yes, scene 61.0 to 38.7 ms.
+  Belongs: port-game `references/symptoms/6-slow.md`.
+
 - An overlay drawn by the PPA after the scale (scale-rotate-mirror an
   ARGB8888 picture into a scratch buffer, then blend it onto the RGB565
   framebuffer in place) cost 4.4 ms a frame on the present task for 1 or 2
