@@ -78,3 +78,42 @@ picture with badge_look (exposure 140 in a dark room).
   a western look (cowboy hats, a saloon, tumbleweed, a lasso, a desert
   sunset instead of the aurora) is the human's call.
 - Engine: small3dlib, desktop build first (the human agreed to the plan).
+- small3dlib source: https://gitlab.com/drummyfish/small3dlib, commit
+  c986e9b025a14d6cdcd0ca58e6a14e6e4396ed93 (2023-06-01, "Update readme"),
+  a submodule at `third_party/small3dlib`, unchanged. The Codeberg and
+  git.coom.tech addresses did not answer (2026-12-14).
+- Martin: https://github.com/annejan/martin, read at b584ced (shallow
+  clone in the session's scratchpad, not in this repository).
+- Port kit: submodule `port-kit` at ae58c7b. Used: tpk_display,
+  tpk_sdlog, tpk_crashlog. No sound yet, no USB input.
+- Slug `com.annejan.ponycamp2027`, data folder `/sd/ponycamp`.
+- Render settings (src/demo.c): 400x240, perspective correction 2 (every
+  16 pixels), near-cross strategy 1 (push), 8-bit z-buffer (96 KB,
+  granularity 5: depth steps of 1/16 unit, 16 units deep). The 32-bit one
+  is `-DDEMO_ZBUFFER=1` (384 KB; it would not fit internal RAM).
+- The scene blob (tools/glb2blob.py, layout in its docstring): glTF axes;
+  the loader mirrors Z for small3dlib and centres each mesh on its box.
+  The .glb files and blobs stay out of git (`data/` is ignored).
+
+## Builds
+
+| # | commit | what | result |
+|---|---|---|---|
+| 1 | 37c8609 | peacock bench: 1000 triangles, 1216 vertices, 128x128 texture; 1, 2, 4 copies on a grid | desktop: 0.27 / 0.41 / 0.85 ms a frame (`--bench 600`); badge: waiting for the badge |
+
+Make the data: `blender -b --factory-startup --python tools/glb2blob.py --
+data/pauw.bin <martin>/assets/pauw.glb:1000`. Desktop: `make -C desktop`,
+then `./desktop/ponycamp` (keys 1-9 copies) or `--bench 600`, or
+`--shot out.ppm --at 1500 --copies 4`.
+
+## Badge protocol
+
+- Claim with `badge_claim`, `sd_folders: ["/sd/ponycamp"]`. Ask the
+  sessions that hold or wait for it first (8 peers on 2026-12-14).
+- Unattended bench: upload `autorun.txt` (`bench`, then seconds per
+  copy count) to `/sd/ponycamp/autorun.txt`, `app_start`, `console_read`
+  until `AUTORUN done`, `badgelink_mode`, `fs_download
+  /sd/ponycamp/log.txt`. Lines `FT c<copies>` hold 16 frame times each
+  (µs), `BENCH` lines the summary per copy count.
+
+## Lessons for the skill

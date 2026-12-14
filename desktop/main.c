@@ -4,10 +4,11 @@
 // Desktop build of the demo: the same C code as on the badge, in an SDL2
 // window at twice the size (the badge's PPA scales the same way).
 //
-//   ponycamp [blob] [--copies N] [--shot out.ppm --at MS]
+//   ponycamp [blob] [--copies N] [--shot out.ppm --at MS] [--bench FRAMES]
 //
 // Keys: 1-9 copies, Esc quits. --shot renders one frame at MS and writes it
-// as a PPM, without a window.
+// as a PPM, without a window. --bench renders FRAMES frames at 1, 2 and 4
+// copies without a window and prints the render time (the badge's bench).
 
 #include <SDL2/SDL.h>
 #include <stdio.h>
@@ -50,11 +51,14 @@ int main(int argc, char** argv) {
     const char* shot      = NULL;
     uint32_t    at        = 0;
     int         copies    = 1;
+    int         bench     = 0;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--copies") == 0 && i + 1 < argc) {
             copies = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--shot") == 0 && i + 1 < argc) {
             shot = argv[++i];
+        } else if (strcmp(argv[i], "--bench") == 0 && i + 1 < argc) {
+            bench = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--at") == 0 && i + 1 < argc) {
             at = (uint32_t)atoi(argv[++i]);
         } else {
@@ -86,6 +90,23 @@ int main(int argc, char** argv) {
         demo_render(fb, at);
         printf("%u pixels drawn\n", (unsigned)demo_pixels_drawn());
         return write_ppm(shot, fb) == 0 ? 0 : 1;
+    }
+
+    if (bench > 0) {
+        static const int counts[] = {1, 2, 4};
+        for (int c = 0; c < 3; c++) {
+            demo_set_copies(counts[c]);
+            uint64_t pix = 0;
+            const uint64_t t0 = SDL_GetPerformanceCounter();
+            for (int f = 0; f < bench; f++) {
+                demo_render(fb, (uint32_t)(f * 1000 / 30));
+                pix += demo_pixels_drawn();
+            }
+            const double ms = (SDL_GetPerformanceCounter() - t0) * 1000.0 / SDL_GetPerformanceFrequency() / bench;
+            printf("BENCH copies %d: render %.3f ms, %llu pixels a frame\n", counts[c], ms,
+                   (unsigned long long)(pix / bench));
+        }
+        return 0;
     }
 
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
