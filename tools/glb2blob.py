@@ -8,7 +8,9 @@ Runs inside Blender (tested with 5.1.2):
         out.bin pauw.glb:1000 geit.glb:1200 bitterbal.glb:300:73421c ...
 
 A third field gives a colour (sRGB hex) for a mesh without a texture; the
-material's base colour is taken otherwise.
+material's base colour is taken otherwise. A mesh without a texture but
+with several materials gets a palette: one 32x32 cell per material's base
+colour (up to 16), and each triangle's UVs in the middle of its cell.
 
 Each model is joined into one mesh, decimated to about the given number of
 triangles, triangulated, and split on UV seams so that every vertex has one
@@ -109,9 +111,36 @@ def rgb565_texels(img, colour):
     return out
 
 
+def material_colours(obj):
+    out = []
+    for mat in obj.data.materials:
+        colour = (1.0, 1.0, 1.0)
+        if mat and mat.node_tree:
+            for node in mat.node_tree.nodes:
+                if node.type == "BSDF_PRINCIPLED":
+                    colour = tuple(node.inputs["Base Color"].default_value)[:3]
+        out.append(colour)
+    return out
+
+
+def palette_texels(colours):
+    out = [0] * (TEX * TEX)
+    for i, c in enumerate(colours[:16]):
+        r, g, b = (min(255, int(to_srgb(v) * 255 + 0.5)) for v in c)
+        v565 = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+        cx, cy = (i % 4) * 32, (i // 4) * 32
+        for y in range(cy, cy + 32):
+            for x in range(cx, cx + 32):
+                out[y * TEX + x] = v565
+    return out
+
+
 def mesh_block(name, obj, colour=None):
     me = obj.data
     uv = me.uv_layers.active.data if me.uv_layers.active else None
+    palette = None
+    if texture(obj) is None and len(me.materials) > 1 and not colour:
+        palette = material_colours(obj)
     verts, uvs, index_of, tris = [], [], {}, []
     for poly in me.polygons:
         assert len(poly.loop_indices) == 3
@@ -121,7 +150,10 @@ def mesh_block(name, obj, colour=None):
             co = me.vertices[vi].co
             # Blender is Z up; back to glTF's Y up: (x, z, -y)
             p = (round(co.x * F), round(co.z * F), round(-co.y * F))
-            if uv:
+            if palette is not None:
+                i = min(poly.material_index, 15)
+                t = (((i % 4) * 32 + 16) * F // TEX, ((i // 4) * 32 + 16) * F // TEX)
+            elif uv:
                 u, v = uv[li].uv
                 t = (round(u * F) % F, round((1.0 - v) * F) % F)
             else:
@@ -135,10 +167,13 @@ def mesh_block(name, obj, colour=None):
         tris.append(tri)
     if len(verts) > 65535:
         sys.exit(f"{name}: {len(verts)} vertices, more than 16-bit indices hold")
-    if colour:
-        colour = tuple(int(colour[i:i + 2], 16) / 255 for i in (0, 2, 4))
-        colour = tuple(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in colour)
-    texels = rgb565_texels(texture(obj), colour or base_colour(obj))
+    if palette is not None:
+        texels = palette_texels(palette)
+    else:
+        if colour:
+            colour = tuple(int(colour[i:i + 2], 16) / 255 for i in (0, 2, 4))
+            colour = tuple(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in colour)
+        texels = rgb565_texels(texture(obj), colour or base_colour(obj))
     b = bytearray()
     b += struct.pack("<16sIIII", name.encode()[:15], len(verts), len(tris), TEX, TEX)
     for p in verts:

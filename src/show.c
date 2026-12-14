@@ -21,7 +21,7 @@ static render_obj_t        objs[RENDER_MAX_OBJECTS];
 static int                 nobj;
 
 static const demo_mesh_t *m_ground, *m_mesa[3], *m_tent[3], *m_tipi, *m_poles, *m_log, *m_stone, *m_coals,
-    *m_cactus, *m_corral, *m_hay, *m_tumble, *m_sign, *m_pony, *m_caravan;
+    *m_cactus, *m_corral, *m_hay, *m_tumble, *m_sign, *m_pony, *m_caravan, *m_defeest;
 
 static uint64_t (*clock_us)(void);
 static demo_stages_t stages;
@@ -110,6 +110,26 @@ int demo_init(demo_scene_t* s) {
     m_sign     = demo_find_mesh(s, "sign");
     m_pony     = demo_find_mesh(s, "paard");
     m_caravan  = demo_find_mesh(s, "caravan");
+    m_defeest  = demo_find_mesh(s, "defeest");
+    if (m_defeest != NULL) {
+        // Its rim, oval and letters lie close together in depth (the letters
+        // 0.09 m before the oval at the size shown); the 8-bit z-buffer
+        // (1/8 m steps) mixes them up. Put each part's two faces at a depth
+        // of its own: rim, oval, letters, from the middle out. The parts are
+        // the cells of its palette (tools/glb2blob.py): 0 oval, 1 rim,
+        // 2 letters.
+        static const int32_t layer[3] = {900, 300, 1500};
+        demo_mesh_t*         d        = (demo_mesh_t*)m_defeest;
+        for (uint32_t v = 0; v < d->vertex_count; v++) {
+            const int32_t u    = d->uvs[v * 2] * 128 / 512 / 32;
+            const int32_t w    = d->uvs[v * 2 + 1] * 128 / 512 / 32;
+            const int32_t cell = u + 4 * w;
+            int32_t*      z    = &d->vertices[v * 3 + 2];
+            if (cell < 3) *z = *z >= 0 ? layer[cell] : -layer[cell];
+        }
+        d->size[2] = 2 * 1500;
+        if (demo_mesh_prepare(d) != 0) return -1;
+    }
     return 0;
 }
 
@@ -311,13 +331,13 @@ typedef struct {
 static const cue_t cues[] = {
     {2.0f, 9.5f, &font_big, "PonyCamp", 26, 3, GOLD},
     {3.0f, 9.5f, &font_big, "2027", 70, 3, CREAM},
-    {11.0f, 18.5f, &font_small, "deFEEST rides again", 22, 0, CREAM},
-    {12.0f, 18.5f, &font_big, "Country", 52, 2, GOLD},
-    {13.0f, 18.5f, &font_big, "& Western", 94, 2, GOLD},
-    {21.0f, 29.5f, &font_big, "12 - 15", 30, 2, CREAM},
-    {22.0f, 29.5f, &font_big, "August 2027", 74, 2, GOLD},
-    {33.0f, 40.5f, &font_small, "Ponies - tents - campfire", 190, 0, CREAM},
-    {42.0f, 49.5f, &font_small, "Saddle up, partner!", 200, 0, GOLD},
+    {11.5f, 18.0f, &font_small, "rides again", 128, 0, CREAM},  // under the deFEEST sign
+    {19.0f, 26.5f, &font_big, "Country", 30, 2, GOLD},
+    {20.0f, 26.5f, &font_big, "& Western", 72, 2, GOLD},
+    {27.5f, 35.0f, &font_big, "12 - 15", 30, 2, CREAM},
+    {28.5f, 35.0f, &font_big, "August 2027", 74, 2, GOLD},
+    {36.0f, 43.0f, &font_small, "Ponies - tents - campfire", 190, 0, CREAM},
+    {44.0f, 50.5f, &font_small, "Saddle up, partner!", 200, 0, GOLD},
     {51.0f, 58.5f, &font_big, "PonyCamp 2027", 40, 2, GOLD},
     {52.0f, 58.5f, &font_small, "12 - 15 August", 88, 0, CREAM},
 };
@@ -437,6 +457,21 @@ void demo_render(uint16_t* fb, uint32_t t_ms) {
     }
 
     t0 = now();
+    // deFEEST: a neon sign that rises in front of the camera, turns to face
+    // us, and sinks again. Within 32 m: further, the 8-bit z-buffer gives
+    // all its layers the same depth.
+    const float rise = smooth(9.5f, 12.5f, t) * (1.0f - smooth(17.5f, 19.5f, t));
+    if (m_defeest != NULL && rise > 0.0f) {
+        const float fl = sqrtf(dx * dx + dz * dz);
+        const float fx = dx / fl, fz = dz / fl;  // ahead, level
+        const float   sc = fit_length(m_defeest, 11.0f);
+        render_obj_t* d  = add(m_defeest, pos[0] + fx * 13.0f, pos[1] + mixf(-6.0f, 0.9f, rise), pos[2] + fz * 13.0f,
+                               -yaw * 180 / PI, sc);
+        d->rot[1] += turns(180.0f * (1.0f - smooth(9.5f, 13.0f, t)) + 5.0f * sinf(t * 0.9f));
+        d->emissive  = 1;
+        d->two_sided = 1;
+    }
+
     render_frame(fb, objs, nobj, &light);
     t1           = now();
     stages.scene = (uint32_t)(t1 - t0);
