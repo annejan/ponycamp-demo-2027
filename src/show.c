@@ -189,6 +189,7 @@ static uint16_t rgbf(float r, float g, float b) {
 #define SKY_SUN  13
 static struct {
     uint32_t row_pair[DEMO_H];  // two dithered pixels of each row
+    int      rows;              // rows to paint: below them the ground covers everything
     struct {
         int16_t  x, y;
         uint16_t c;
@@ -200,7 +201,7 @@ static struct {
 } sky;
 
 static void sky_paint(uint16_t* fb, int x0, int x1) {
-    for (int y = 0; y < DEMO_H; y++) {
+    for (int y = 0; y < sky.rows; y++) {
         const uint32_t pair = sky.row_pair[y];
         uint32_t*      row  = (uint32_t*)(fb + y * DEMO_W);
         for (int x = x0 / 2; x < x1 / 2; x++) row[x] = pair;
@@ -228,8 +229,36 @@ static void sky_paint(uint16_t* fb, int x0, int x1) {
     }
 }
 
-static void draw_sky(uint16_t* fb, float t, const float cam[3], const float sun_dir[3], float night) {
+// Distance from (x, z) along (dx, dz) to the edge of the ground's square
+static float ground_edge(float x, float z, float dx, float dz) {
+    const float h = 32.0f, z0 = 10.0f;  // proc.c GROUND_SIZE / 2, GROUND_Z
+    float       d = 1e9f;
+    if (dx > 1e-4f) d = fminf(d, (h - x) / dx);
+    if (dx < -1e-4f) d = fminf(d, (-h - x) / dx);
+    if (dz > 1e-4f) d = fminf(d, (z0 + h - z) / dz);
+    if (dz < -1e-4f) d = fminf(d, (z0 - h - z) / dz);
+    return d;
+}
+
+static void draw_sky(uint16_t* fb, float t, const float cam[3], const float sun_dir[3], float night, float yaw,
+                     float pitch) {
     (void)fb;
+    // The horizon's row, and how far below it the far edge of the ground can
+    // lie (seen from the camera's height): the ground covers the rest. The
+    // view is 90 degrees wide: the edge is looked for straight ahead and at
+    // both sides.
+    {
+        const int horizon = DEMO_H / 2 + (int)(tanf(pitch) * (DEMO_W / 2));
+        float     dmin    = 1e9f;
+        for (int k = -1; k <= 1; k++) {
+            const float a = yaw + k * (PI / 4);
+            dmin          = fminf(dmin, ground_edge(cam[0], cam[2], -sinf(a), cosf(a)) * (k ? 0.7071f : 1.0f));
+        }
+        const int below = (int)((cam[1] + 0.5f) / fmaxf(dmin, 1.0f) * (DEMO_W / 2) * 1.5f) + 6;
+        sky.rows        = horizon + below;
+        if (sky.rows > DEMO_H) sky.rows = DEMO_H;
+        if (sky.rows < 0) sky.rows = 0;
+    }
     // The horizon's screen row: a point far ahead at the camera's height
     float ahead[3] = {cam[0] + sun_dir[0] * 0, cam[1], cam[2] + 40};
     int   hx, hy = DEMO_H / 2;
@@ -441,7 +470,7 @@ void demo_render(uint16_t* fb, uint32_t t_ms) {
     render_camera(&cam);
     render_set_background(sky_paint);
     uint64_t t0 = now();
-    draw_sky(fb, t, pos, sun, night);
+    draw_sky(fb, t, pos, sun, night, yaw, pitch);
     uint64_t t1 = now();
     stages.sky  = (uint32_t)(t1 - t0);
 

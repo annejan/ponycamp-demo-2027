@@ -5,6 +5,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -102,6 +103,26 @@ int demo_scene_load(demo_scene_t* scene, uint8_t* blob, size_t size) {
 // turn the other way, so the outward normal is -(e1 x e2); proc.c builds its
 // meshes the same way round.
 int demo_mesh_prepare(demo_mesh_t* m) {
+    // Bounding sphere: the middle of the box, and the farthest vertex from it
+    int32_t lo[3] = {INT32_MAX, INT32_MAX, INT32_MAX}, hi[3] = {INT32_MIN, INT32_MIN, INT32_MIN};
+    for (uint32_t v = 0; v < m->vertex_count; v++) {
+        for (int a = 0; a < 3; a++) {
+            const int32_t c = m->vertices[v * 3 + a];
+            if (c < lo[a]) lo[a] = c;
+            if (c > hi[a]) hi[a] = c;
+        }
+    }
+    double r2 = 0;
+    for (int a = 0; a < 3; a++) m->sphere[a] = (lo[a] + hi[a]) / 2;
+    for (uint32_t v = 0; v < m->vertex_count; v++) {
+        double d2 = 0;
+        for (int a = 0; a < 3; a++) {
+            const double d = (double)m->vertices[v * 3 + a] - m->sphere[a];
+            d2 += d * d;
+        }
+        if (d2 > r2) r2 = d2;
+    }
+    m->sphere[3] = (int32_t)sqrt(r2) + 1;
     free(m->tri_normal);
     free(m->tri_centre);
     m->tri_normal = malloc(m->triangle_count * 3 * sizeof(float));

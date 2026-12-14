@@ -179,6 +179,59 @@ static inline DEMO_HOT void render_pixel(S3L_PixelInfo* p) {
     *px = (uint16_t)(r << 11 | g << 5 | b);
 }
 
+// Inside the half's view? A sphere against the four sides of its sheared
+// frustum: |x| <= z / 2 (twice the focal length over half the width) and
+// |y| <= z * 0.6 (240 rows against 200 columns), and in front of the camera.
+static int sphere_visible(const S3L_Mat4 m, const demo_mesh_t* mesh, int32_t scale) {
+    S3L_Vec4 c = {mesh->sphere[0], mesh->sphere[1], mesh->sphere[2], S3L_F};
+    S3L_vec3Xmat4(&c, (S3L_Unit(*)[4])m);
+    const float r = (float)mesh->sphere[3] * scale / S3L_F;
+    const float x = (float)c.x, y = (float)c.y, z = (float)c.z;
+    if (z < S3L_NEAR - r) return 0;
+    if (x - 0.5f * z > r * 1.1181f || -x - 0.5f * z > r * 1.1181f) return 0;
+    if (y - 0.6f * z > r * 1.1662f || -y - 0.6f * z > r * 1.1662f) return 0;
+    return 1;
+}
+
+static inline int outside(const S3L_Vec4* p0, const S3L_Vec4* p1, const S3L_Vec4* p2) {
+#define CLIP(c, cmp, v) (p0->c cmp(v) && p1->c cmp(v) && p2->c cmp(v))
+    return CLIP(z, <=, S3L_NEAR) || CLIP(x, <, 0) || CLIP(x, >=, S3L_RESOLUTION_X) || CLIP(y, <, 0) ||
+           CLIP(y, >, S3L_RESOLUTION_Y);
+#undef CLIP
+}
+
+// small3dlib's S3L_drawScene for models with their own matrix, without
+// sorting, with two changes: a model outside the half's view is skipped
+// whole, and of a triangle that the near plane cuts in two each part is
+// tested on its own. small3dlib tests only the first part and drops the
+// second with it (small3dlib.h:2882, c986e9b): a hole in the ground at the
+// bottom of the picture, once the screen was drawn in two halves.
+static void draw_models(S3L_Unit focal) {
+    S3L_Vec4 tr[6];
+    for (int mi = 0; mi < rs.count; mi++) {
+        const S3L_Model3D* model = &models[mi];
+        if (!sphere_visible(matrices[mi], rs.objs[mi].mesh, rs.objs[mi].scale)) continue;
+        const uint8_t cull = model->config.backfaceCulling;
+        for (S3L_Index ti = 0; ti < model->triangleCount; ti++) {
+            _S3L_projectTriangle(model, ti, matrices[mi], focal, tr);
+            const uint8_t state = _S3L_projectedTriangleState;
+            // The first part keeps the triangle's turn: it decides the culling
+            // of both
+            if (cull != 0) {
+                const int8_t w = S3L_triangleWinding(tr[0].x, tr[0].y, tr[1].x, tr[1].y, tr[2].x, tr[2].y);
+                if ((cull == 1 && w > 0) || (cull == 2 && w < 0)) continue;
+            }
+            if (!outside(&tr[0], &tr[1], &tr[2])) S3L_drawTriangle(tr[0], tr[1], tr[2], (S3L_Index)mi, ti);
+            if (state == 2 && !outside(&tr[3], &tr[4], &tr[5])) {
+                _S3L_triangleRemapBarycentrics[0] = _S3L_triangleRemapBarycentrics[3];
+                _S3L_triangleRemapBarycentrics[1] = _S3L_triangleRemapBarycentrics[4];
+                _S3L_triangleRemapBarycentrics[2] = _S3L_triangleRemapBarycentrics[5];
+                S3L_drawTriangle(tr[3], tr[4], tr[5], (S3L_Index)mi, ti);
+            }
+        }
+    }
+}
+
 void RC(draw)(void) {
     const uint64_t start = rs.clock_us ? rs.clock_us() : 0;
     if (rs.background) rs.background(rs.fb, BAND_X0, BAND_X0 + RENDER_BAND_W);
@@ -205,10 +258,10 @@ void RC(draw)(void) {
         models[i].customTransformMatrix  = &matrices[i];
         models[i].config.backfaceCulling = o->two_sided ? 0 : 2;
     }
-    S3L_sceneInit(models, (S3L_Index)rs.count, &scene3d);  // its camera: at the origin, unturned
+    S3L_sceneInit(models, (S3L_Index)rs.count, &scene3d);  // for its camera: at the origin, unturned
     scene3d.camera.focalLength = rs.focal * RENDER_BANDS;
     S3L_newFrame();
-    S3L_drawScene(scene3d);
+    draw_models(scene3d.camera.focalLength);
     rs.band_us[RC_BAND] = rs.clock_us ? (uint32_t)(rs.clock_us() - start) : 0;
 }
 
