@@ -9,8 +9,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifndef DEMO_W
 #define DEMO_W 400
+#endif
+#ifndef DEMO_H
 #define DEMO_H 240
+#endif
 
 #ifndef DEMO_ZBUFFER
 #define DEMO_ZBUFFER 2  // small3dlib z-buffer: 1 is 32-bit, 2 is 8-bit (a quarter of the memory)

@@ -185,8 +185,8 @@ static uint16_t rgbf(float r, float g, float b) {
 // The sky: a gradient from the horizon up, the sun, the stars
 // The sky is worked out here once a frame and painted by both halves of the
 // renderer at the same time (render_set_background), each over its columns.
-#define SKY_GLOW 40
-#define SKY_SUN  13
+#define SKY_GLOW (DEMO_H / 6)
+#define SKY_SUN  (DEMO_H * 13 / 240)
 static struct {
     uint32_t row_pair[DEMO_H];  // two dithered pixels of each row
     int      rows;              // rows to paint: below them the ground covers everything
@@ -288,7 +288,7 @@ static void draw_sky(uint16_t* fb, float t, const float cam[3], const float sun_
     const float mr = mixf(0.85f, 0.05f, night), mg = mixf(0.35f, 0.05f, night), mb = mixf(0.40f, 0.16f, night);
     const float zr = mixf(0.25f, 0.01f, night), zg = mixf(0.22f, 0.02f, night), zb = mixf(0.55f, 0.08f, night);
     for (int y = 0; y < DEMO_H; y++) {
-        const float u = clampf((hy - y) / 160.0f, 0, 1);  // 0 at the horizon, 1 high up
+        const float u = clampf((hy - y) / (DEMO_H * 2.0f / 3.0f), 0, 1);  // 0 at the horizon, 1 high up
         float       r, g, b;
         if (u < 0.3f) {
             const float k = u / 0.3f;

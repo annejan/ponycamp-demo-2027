@@ -33,3 +33,9 @@ idf_component_register(
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-unused-variable -Wno-unused-function -Wno-unused-but-set-variable)
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE RENDER_PROBE)
+
+# The 3D picture's size: PONYCAMP_W and PONYCAMP_H in the environment at
+# build time (default 400x240, which the PPA scales 2x to the panel)
+if(DEFINED ENV{PONYCAMP_W} AND DEFINED ENV{PONYCAMP_H})
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE DEMO_W=$ENV{PONYCAMP_W} DEMO_H=$ENV{PONYCAMP_H})
+endif()
