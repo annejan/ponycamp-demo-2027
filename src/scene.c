@@ -3,7 +3,9 @@
 //
 // Reads the scene blob that tools/glb2blob.py writes (layout in that file).
 
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "demo.h"
@@ -81,11 +83,50 @@ int demo_scene_load(demo_scene_t* scene, uint8_t* blob, size_t size) {
             m->center[a] = (lo[a] + hi[a]) / 2;
             m->size[a]   = hi[a] - lo[a];
         }
-        // Around the middle of the box, so that a model spins in place
+        // Around the middle of the box on X and Z, so that a model spins in
+        // place, and standing on y = 0
+        m->center[1] = lo[1];
         for (uint32_t v = 0; v < m->vertex_count * 3; v++) {
             m->vertices[v] -= m->center[v % 3];
+        }
+        if (demo_mesh_prepare(m) != 0) {
+            snprintf(error, sizeof(error), "%s: no memory for the normals", m->name);
+            return -1;
         }
     }
     scene->mesh_count = count;
     return 0;
+}
+
+// glTF meshes turn counter-clockwise seen from outside. Mirrored in Z they
+// turn the other way, so the outward normal is -(e1 x e2); proc.c builds its
+// meshes the same way round.
+int demo_mesh_prepare(demo_mesh_t* m) {
+    free(m->tri_normal);
+    free(m->tri_centre);
+    m->tri_normal = malloc(m->triangle_count * 3 * sizeof(float));
+    m->tri_centre = malloc(m->triangle_count * 3 * sizeof(float));
+    if (m->tri_normal == NULL || m->tri_centre == NULL) return -1;
+    for (uint32_t t = 0; t < m->triangle_count; t++) {
+        const int32_t* a = m->vertices + m->triangles[t * 3] * 3;
+        const int32_t* b = m->vertices + m->triangles[t * 3 + 1] * 3;
+        const int32_t* c = m->vertices + m->triangles[t * 3 + 2] * 3;
+        const float    e1[3] = {(float)(b[0] - a[0]), (float)(b[1] - a[1]), (float)(b[2] - a[2])};
+        const float    e2[3] = {(float)(c[0] - a[0]), (float)(c[1] - a[1]), (float)(c[2] - a[2])};
+        float          n[3]  = {-(e1[1] * e2[2] - e1[2] * e2[1]), -(e1[2] * e2[0] - e1[0] * e2[2]),
+                                -(e1[0] * e2[1] - e1[1] * e2[0])};
+        const float    len   = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        for (int k = 0; k < 3; k++) {
+            m->tri_normal[t * 3 + k] = len > 0.0f ? n[k] / len : 0.0f;
+            m->tri_centre[t * 3 + k] = (a[k] + b[k] + c[k]) / (3.0f * 512.0f);
+        }
+    }
+    return 0;
+}
+
+const demo_mesh_t* demo_find_mesh(const demo_scene_t* scene, const char* name) {
+    for (uint32_t i = 0; i < scene->mesh_count; i++) {
+        if (strcmp(scene->meshes[i].name, name) == 0) return &scene->meshes[i];
+    }
+    return NULL;
 }

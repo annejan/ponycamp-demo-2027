@@ -1,0 +1,32 @@
+// SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+// SPDX-License-Identifier: MIT
+//
+// Anti-aliased bitmap text on the RGB565 picture (fonts from tools/font2c.py).
+
+#pragma once
+
+#include <stdint.h>
+
+typedef struct {
+    uint32_t offset;  // into the font's alpha bytes
+    uint8_t  w;
+    int8_t   xoff;
+    uint8_t  adv;
+} text_glyph_t;
+
+typedef struct {
+    const uint8_t*      alpha;
+    const text_glyph_t* glyphs;  // characters 32 to 126
+    int                 height, ascent;
+} text_font_t;
+
+extern const text_font_t font_big, font_small;
+
+int text_width(const text_font_t* font, const char* s);
+// Draws `s` with its top left at x, y; `opacity` 0..256 scales the alpha.
+// `wave` > 0 bobs each letter by up to that many pixels, phase from `t_ms`.
+void text_draw(uint16_t* fb, const text_font_t* font, const char* s, int x, int y, uint16_t colour,
+               int opacity, int wave, uint32_t t_ms);
+// The same, centred on x, with a dark drop shadow.
+void text_draw_centred(uint16_t* fb, const text_font_t* font, const char* s, int x, int y, uint16_t colour,
+                       int opacity, int wave, uint32_t t_ms);

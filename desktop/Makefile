@@ -6,11 +6,11 @@
 CC      ?= cc
 CFLAGS  ?= -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-unused-function
 CFLAGS  += -std=gnu11 -I../src -I../third_party/small3dlib $(shell sdl2-config --cflags) $(EXTRA_CFLAGS)
-LDLIBS  += $(shell sdl2-config --libs)
+LDLIBS  += $(shell sdl2-config --libs) -lm
 
-SRCS := main.c ../src/demo.c ../src/scene.c
+SRCS := main.c ../src/render.c ../src/scene.c ../src/bench.c ../src/proc.c ../src/show.c ../src/text.c
 
-ponycamp: $(SRCS) ../src/demo.h
+ponycamp: $(SRCS) $(wildcard ../src/*.h)
 	$(CC) $(CFLAGS) -o $@ $(SRCS) $(LDLIBS)
 
 clean:

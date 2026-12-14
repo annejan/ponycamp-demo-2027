@@ -1,0 +1,420 @@
+// SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+// SPDX-License-Identifier: MIT
+//
+// The invitation: a desert camp at sunset that turns to night. Ponies trot
+// in the corral, the campfire lights, the text says when.
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "demo.h"
+#include "proc.h"
+#include "render.h"
+#include "text.h"
+
+#define PI     3.14159265f
+#define LENGTH 60000u  // ms, then it loops
+
+static const demo_scene_t* scene;
+static render_obj_t        objs[RENDER_MAX_OBJECTS];
+static int                 nobj;
+
+static const demo_mesh_t *m_ground, *m_mesa[3], *m_tent[3], *m_tipi, *m_poles, *m_log, *m_stone, *m_coals,
+    *m_cactus, *m_corral, *m_hay, *m_tumble, *m_sign, *m_pony, *m_caravan;
+
+uint32_t demo_length_ms(void) {
+    return LENGTH;
+}
+
+static float clampf(float v, float lo, float hi) {
+    return v < lo ? lo : v > hi ? hi : v;
+}
+static float smooth(float e0, float e1, float x) {
+    const float t = clampf((x - e0) / (e1 - e0), 0, 1);
+    return t * t * (3 - 2 * t);
+}
+static float mixf(float a, float b, float t) {
+    return a + (b - a) * t;
+}
+
+// ---------------------------------------------------------------- objects
+
+static int32_t metres(float m) {
+    return (int32_t)lroundf(m * 512.0f);
+}
+static int32_t turns(float degrees) {
+    return (int32_t)lroundf(degrees * 512.0f / 360.0f);
+}
+
+static render_obj_t* add(const demo_mesh_t* m, float x, float y, float z, float yaw, float scale) {
+    if (m == NULL || nobj >= RENDER_MAX_OBJECTS) {
+        static render_obj_t spare;
+        return &spare;
+    }
+    render_obj_t* o = &objs[nobj++];
+    memset(o, 0, sizeof(*o));
+    o->mesh   = m;
+    o->pos[0] = metres(x);
+    o->pos[1] = metres(y);
+    o->pos[2] = metres(z);
+    o->rot[1] = turns(yaw);
+    o->scale  = (int32_t)lroundf(scale * 512.0f);
+    return o;
+}
+
+// The scale that makes a converted mesh `height` metres tall
+static float fit_height(const demo_mesh_t* m, float height) {
+    return m ? height / (m->size[1] / 512.0f) : 1.0f;
+}
+static float fit_length(const demo_mesh_t* m, float length) {
+    if (m == NULL) return 1.0f;
+    const int32_t l = m->size[0] > m->size[2] ? m->size[0] : m->size[2];
+    return length / (l / 512.0f);
+}
+
+int demo_init(demo_scene_t* s) {
+    scene = s;
+    if (proc_build(s) != 0) return -1;
+    m_ground   = demo_find_mesh(s, "ground");
+    m_mesa[0]  = demo_find_mesh(s, "mesa1");
+    m_mesa[1]  = demo_find_mesh(s, "mesa2");
+    m_mesa[2]  = demo_find_mesh(s, "mesa3");
+    m_tent[0]  = demo_find_mesh(s, "tent_white");
+    m_tent[1]  = demo_find_mesh(s, "tent_orange");
+    m_tent[2]  = demo_find_mesh(s, "tent_stripes");
+    m_tipi     = demo_find_mesh(s, "tipi");
+    m_poles    = demo_find_mesh(s, "tipi_poles");
+    m_log      = demo_find_mesh(s, "log");
+    m_stone    = demo_find_mesh(s, "stone");
+    m_coals    = demo_find_mesh(s, "coals");
+    m_cactus   = demo_find_mesh(s, "cactus");
+    m_corral   = demo_find_mesh(s, "corral");
+    m_hay      = demo_find_mesh(s, "hay");
+    m_tumble   = demo_find_mesh(s, "tumbleweed");
+    m_sign     = demo_find_mesh(s, "sign");
+    m_pony     = demo_find_mesh(s, "paard");
+    m_caravan  = demo_find_mesh(s, "caravan");
+    return 0;
+}
+
+// ---------------------------------------------------------------- camera
+
+typedef struct {
+    float t;  // seconds
+    float pos[3], at[3];
+} key_t;
+
+static const key_t keys[] = {
+    {0, {0, 1.4f, -14}, {0, 2.6f, 20}},      // the sunset over the mesas
+    {8, {-1.5f, 1.6f, -9}, {0, 1.2f, 3}},    // the camp
+    {16, {-7.5f, 1.8f, -5.5f}, {-4, 0.9f, 2.5f}},  // caravan and tents
+    {24, {-3, 2.0f, -3.5f}, {0, 0.4f, 0}},   // the fire
+    {32, {2.5f, 1.3f, -3.5f}, {5.5f, 0.7f, 1.5f}},  // the ponies
+    {40, {9.5f, 2.6f, -3}, {4, 0.8f, 2}},
+    {48, {4, 3.2f, -9}, {0, 1, 2}},
+    {56, {0, 1.6f, -12}, {0, 1.8f, 6}},
+    {60, {0, 1.4f, -14}, {0, 2.6f, 20}},
+};
+#define NKEYS ((int)(sizeof(keys) / sizeof(keys[0])))
+
+static float catmull(float p0, float p1, float p2, float p3, float t) {
+    return 0.5f * ((2 * p1) + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t +
+                   (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t);
+}
+
+static void camera_at(float t, float pos[3], float at[3]) {
+    int k = 0;
+    while (k < NKEYS - 2 && t >= keys[k + 1].t) k++;
+    const float u  = clampf((t - keys[k].t) / (keys[k + 1].t - keys[k].t), 0, 1);
+    const int   k0 = k > 0 ? k - 1 : k, k3 = k + 2 < NKEYS ? k + 2 : k + 1;
+    for (int i = 0; i < 3; i++) {
+        pos[i] = catmull(keys[k0].pos[i], keys[k].pos[i], keys[k + 1].pos[i], keys[k3].pos[i], u);
+        at[i]  = catmull(keys[k0].at[i], keys[k].at[i], keys[k + 1].at[i], keys[k3].at[i], u);
+    }
+}
+
+// ---------------------------------------------------------------- sky
+
+typedef struct {
+    float x, y, z;
+    uint8_t b;
+} star_t;
+static star_t stars[260];
+
+static void stars_init(void) {
+    uint32_t h = 12345;
+    for (unsigned i = 0; i < sizeof(stars) / sizeof(stars[0]); i++) {
+        h                = h * 1664525u + 1013904223u;
+        const float a    = (h >> 8) / 16777216.0f * 2 * PI;
+        h                = h * 1664525u + 1013904223u;
+        const float e    = asinf((h >> 8) / 16777216.0f * 0.95f + 0.04f);
+        h                = h * 1664525u + 1013904223u;
+        stars[i].x       = cosf(e) * sinf(a);
+        stars[i].y       = sinf(e);
+        stars[i].z       = cosf(e) * cosf(a);
+        stars[i].b       = (uint8_t)(80 + (h >> 25));
+    }
+}
+
+static uint16_t rgbf(float r, float g, float b) {
+    r = clampf(r, 0, 1), g = clampf(g, 0, 1), b = clampf(b, 0, 1);
+    return (uint16_t)((uint16_t)(r * 31 + 0.5f) << 11 | (uint16_t)(g * 63 + 0.5f) << 5 | (uint16_t)(b * 31 + 0.5f));
+}
+
+// The sky: a gradient from the horizon up, the sun, the stars
+static void draw_sky(uint16_t* fb, float t, const float cam[3], const float sun_dir[3], float night) {
+    // The horizon's screen row: a point far ahead at the camera's height
+    float ahead[3] = {cam[0] + sun_dir[0] * 0, cam[1], cam[2] + 40};
+    int   hx, hy = DEMO_H / 2;
+    int32_t depth;
+    (void)hx;
+    {
+        // ahead of the camera, whichever way it looks: try four directions
+        static const float dirs[4][2] = {{0, 1}, {1, 0}, {0, -1}, {-1, 0}};
+        for (int i = 0; i < 4; i++) {
+            ahead[0] = cam[0] + dirs[i][0] * 40;
+            ahead[2] = cam[2] + dirs[i][1] * 40;
+            ahead[1] = proc_ground_height(0, 40) * 0;
+            if (render_project(ahead, &hx, &hy, &depth)) break;
+        }
+    }
+    // Colours: horizon and zenith, from sunset to night
+    const float hr = mixf(1.00f, 0.10f, night), hg = mixf(0.55f, 0.08f, night), hb = mixf(0.25f, 0.20f, night);
+    const float mr = mixf(0.85f, 0.05f, night), mg = mixf(0.35f, 0.05f, night), mb = mixf(0.40f, 0.16f, night);
+    const float zr = mixf(0.25f, 0.01f, night), zg = mixf(0.22f, 0.02f, night), zb = mixf(0.55f, 0.08f, night);
+    for (int y = 0; y < DEMO_H; y++) {
+        const float u = clampf((hy - y) / 160.0f, 0, 1);  // 0 at the horizon, 1 high up
+        float       r, g, b;
+        if (u < 0.3f) {
+            const float k = u / 0.3f;
+            r = mixf(hr, mr, k), g = mixf(hg, mg, k), b = mixf(hb, mb, k);
+        } else {
+            const float k = (u - 0.3f) / 0.7f;
+            r = mixf(mr, zr, k), g = mixf(mg, zg, k), b = mixf(mb, zb, k);
+        }
+        // a little dither between the two nearest RGB565 values
+        const uint16_t c0  = rgbf(r, g, b);
+        const uint16_t c1  = rgbf(r + 0.5f / 31, g + 0.5f / 63, b + 0.5f / 31);
+        uint16_t*      row = fb + y * DEMO_W;
+        for (int x = 0; x < DEMO_W; x++) row[x] = ((x ^ y) & 1) ? c1 : c0;
+    }
+    // Stars
+    const float star_k = smooth(0.45f, 0.9f, night);
+    if (star_k > 0) {
+        for (unsigned i = 0; i < sizeof(stars) / sizeof(stars[0]); i++) {
+            const float p[3] = {cam[0] + stars[i].x * 28, cam[1] + stars[i].y * 28, cam[2] + stars[i].z * 28};
+            int         sx, sy;
+            if (!render_project(p, &sx, &sy, &depth) || sx < 0 || sx >= DEMO_W || sy < 0 || sy >= DEMO_H) continue;
+            const float tw = 0.75f + 0.25f * sinf(t * 3.0f + i * 1.7f);
+            const float v  = stars[i].b / 255.0f * star_k * tw;
+            fb[sy * DEMO_W + sx] = rgbf(v, v, v * 0.9f + 0.1f * star_k);
+        }
+    }
+    // The sun: a disc with a glow, low over the mesas
+    const float sp[3] = {cam[0] + sun_dir[0] * 28, cam[1] + sun_dir[1] * 28, cam[2] + sun_dir[2] * 28};
+    int         sx, sy;
+    if (night < 0.95f && render_project(sp, &sx, &sy, &depth)) {
+        const int   rad  = 13, glow = 40;
+        const float fade = 1.0f - night;
+        for (int dy = -glow; dy <= glow; dy++) {
+            const int py = sy + dy;
+            if (py < 0 || py >= DEMO_H) continue;
+            for (int dx = -glow; dx <= glow; dx++) {
+                const int px = sx + dx;
+                if (px < 0 || px >= DEMO_W) continue;
+                const int d2 = dx * dx + dy * dy;
+                if (d2 > glow * glow) continue;
+                uint16_t*   o = fb + py * DEMO_W + px;
+                float       k = d2 <= rad * rad ? 1.0f : 0.35f * (1.0f - sqrtf((float)d2) / glow);
+                k *= fade;
+                const float r = ((*o >> 11) / 31.0f) * (1 - k) + 1.0f * k;
+                const float g = (((*o >> 5) & 63) / 63.0f) * (1 - k) + (d2 <= rad * rad ? 0.85f : 0.6f) * k;
+                const float b = ((*o & 31) / 31.0f) * (1 - k) + (d2 <= rad * rad ? 0.55f : 0.3f) * k;
+                *o            = rgbf(r, g, b);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- fire
+
+#define FLAMES 36
+#define EMBERS 48
+static render_particle_t parts[FLAMES + EMBERS];
+
+static float frand(uint32_t i, uint32_t salt) {
+    uint32_t h = i * 2654435761u ^ salt * 2246822519u;
+    h          = (h ^ (h >> 15)) * 2246822519u;
+    return ((h ^ (h >> 13)) & 0xFFFF) / 65535.0f;
+}
+
+static int fire_particles(float t, float strength) {
+    int n = 0;
+    if (strength <= 0) return 0;
+    for (int i = 0; i < FLAMES; i++) {
+        const float life = 0.7f + 0.4f * frand(i, 1);
+        const float age  = fmodf(t + frand(i, 2) * life, life) / life;  // 0..1
+        const float a    = frand(i, 3) * 2 * PI;
+        const float r    = 0.22f * frand(i, 4) * (1 - age);
+        render_particle_t* p = &parts[n++];
+        p->pos[0]            = cosf(a) * r + 0.05f * sinf(t * 9 + i);
+        p->pos[1]            = 0.1f + age * (0.9f + 0.3f * frand(i, 5)) * strength;
+        p->pos[2]            = sinf(a) * r;
+        p->size              = (0.16f + 0.08f * frand(i, 6)) * (1.1f - age);
+        // yellow, then orange, then red
+        p->colour   = age < 0.3f ? rgbf(1.0f, 0.85f, 0.35f) : age < 0.6f ? rgbf(1.0f, 0.5f, 0.1f) : rgbf(0.8f, 0.15f, 0.05f);
+        p->strength = (uint8_t)(clampf(strength * (1.0f - age) * 1.3f, 0, 1) * 200);
+    }
+    for (int i = 0; i < EMBERS; i++) {
+        const float life     = 2.0f + 1.5f * frand(i, 11);
+        const float age      = fmodf(t + frand(i, 12) * life, life) / life;
+        render_particle_t* p = &parts[n++];
+        p->pos[0]            = (frand(i, 13) - 0.5f) * 0.4f + sinf(t * 1.3f + i) * 0.3f * age;
+        p->pos[1]            = 0.3f + age * (2.5f + frand(i, 14) * 1.5f);
+        p->pos[2]            = (frand(i, 15) - 0.5f) * 0.4f + cosf(t * 1.1f + i) * 0.3f * age;
+        p->size              = 0.025f;
+        p->colour            = rgbf(1.0f, 0.45f + 0.3f * frand(i, 16), 0.1f);
+        p->strength          = (uint8_t)(clampf(strength * (1.0f - age), 0, 1) * 255);
+    }
+    return n;
+}
+
+// ---------------------------------------------------------------- text
+
+typedef struct {
+    float              start, end;  // seconds
+    const text_font_t* font;
+    const char*        text;
+    int                y, wave;
+    uint16_t           colour;
+} cue_t;
+
+#define GOLD  0xFEA0
+#define CREAM 0xFFB6
+static const cue_t cues[] = {
+    {2.0f, 9.5f, &font_big, "PonyCamp", 26, 3, GOLD},
+    {3.0f, 9.5f, &font_big, "2027", 70, 3, CREAM},
+    {11.0f, 18.5f, &font_small, "deFEEST rides again", 22, 0, CREAM},
+    {12.0f, 18.5f, &font_big, "Country", 52, 2, GOLD},
+    {13.0f, 18.5f, &font_big, "& Western", 94, 2, GOLD},
+    {21.0f, 29.5f, &font_big, "12 - 15", 30, 2, CREAM},
+    {22.0f, 29.5f, &font_big, "August 2027", 74, 2, GOLD},
+    {33.0f, 40.5f, &font_small, "Ponies - tents - campfire", 190, 0, CREAM},
+    {42.0f, 49.5f, &font_small, "Saddle up, partner!", 200, 0, GOLD},
+    {51.0f, 58.5f, &font_big, "PonyCamp 2027", 40, 2, GOLD},
+    {52.0f, 58.5f, &font_small, "12 - 15 August", 88, 0, CREAM},
+};
+
+static void draw_text(uint16_t* fb, float t, uint32_t t_ms) {
+    for (unsigned i = 0; i < sizeof(cues) / sizeof(cues[0]); i++) {
+        const cue_t* c = &cues[i];
+        if (t < c->start || t > c->end) continue;
+        const float in  = smooth(c->start, c->start + 0.8f, t);
+        const float out = 1.0f - smooth(c->end - 0.8f, c->end, t);
+        const int   op  = (int)(256 * in * out);
+        // slide in from above while it fades in
+        const int y = c->y - (int)((1.0f - in) * 20);
+        text_draw_centred(fb, c->font, c->text, DEMO_W / 2, y, c->colour, op, c->wave, t_ms);
+    }
+}
+
+// ---------------------------------------------------------------- frame
+
+void demo_render(uint16_t* fb, uint32_t t_ms) {
+    static int stars_ready;
+    if (!stars_ready) {
+        stars_init();
+        stars_ready = 1;
+    }
+    const float t = (t_ms % LENGTH) / 1000.0f;
+
+    // Sun: from a little above the horizon to below it; then night
+    const float night  = smooth(12.0f, 34.0f, t);
+    const float elev   = mixf(7.0f, -8.0f, smooth(0.0f, 30.0f, t)) * PI / 180;
+    const float azim   = 8.0f * PI / 180;
+    float       sun[3] = {cosf(elev) * sinf(azim), sinf(elev), cosf(elev) * cosf(azim)};
+
+    // Camera
+    float pos[3], at[3];
+    camera_at(t, pos, at);
+    const float  dx = at[0] - pos[0], dy = at[1] - pos[1], dz = at[2] - pos[2];
+    const float  yaw   = -atan2f(dx, dz);
+    const float  pitch = atan2f(dy, sqrtf(dx * dx + dz * dz));
+    render_cam_t cam   = {{metres(pos[0]), metres(pos[1]), metres(pos[2])},
+                          {(int32_t)lroundf(pitch * 512 / (2 * PI)), (int32_t)lroundf(yaw * 512 / (2 * PI)), 0},
+                          512};
+    render_camera(&cam);
+    draw_sky(fb, t, pos, sun, night);
+
+    // Light: a low warm sun, then a cool night; the fire lights at 10 s
+    const float    fire    = smooth(9.0f, 12.0f, t);
+    const float    flicker = 1.0f + 0.12f * sinf(t * 13.0f) + 0.08f * sinf(t * 7.3f + 1.0f) + 0.05f * sinf(t * 23.0f);
+    const float    sunk    = clampf(1.0f - night * 1.3f, 0, 1);
+    render_light_t light   = {
+        {sun[0], fmaxf(sun[1], 0.25f), sun[2]},
+        {1.10f * sunk, 0.70f * sunk, 0.45f * sunk},
+        {mixf(0.55f, 0.13f, night), mixf(0.42f, 0.15f, night), mixf(0.45f, 0.28f, night)},
+        {0, 0.4f, 0},
+        {1.8f * fire * flicker, 1.0f * fire * flicker, 0.4f * fire * flicker},
+        7.0f,
+    };
+
+    // The scene
+    // The ground first: past 32 m everything has the deepest z (255), and a
+    // tie goes to what is drawn later, so the mesas must come after it.
+    nobj = 0;
+    add(m_ground, 0, 0, 0, 0, 1);
+    add(m_mesa[0], -14, 0, 24, 10, 1.6f);
+    add(m_mesa[1], 7, 0, 27, 40, 1.5f);
+    add(m_mesa[2], 21, 0, 21, 75, 1.4f);
+    add(m_mesa[2], -26, 0, 17, 200, 1.5f);
+    add(m_tent[0], -3.2f, 0, 2.6f, 25, 1);
+    add(m_tent[1], -1.0f, 0, 4.1f, -8, 1);
+    add(m_tent[2], 1.8f, 0, 4.6f, 12, 1);
+    add(m_tipi, -5.8f, 0, 4.8f, 0, 1);
+    add(m_poles, -5.8f, 0, 4.8f, 0, 1);
+    add(m_caravan, -6.6f, 0, 1.0f, 70, fit_length(m_caravan, 3.6f));
+    add(m_corral, PROC_CORRAL_X, 0, PROC_CORRAL_Z, 0, 1);
+    add(m_hay, 2.6f, 0, -1.8f, 20, 1);
+    add(m_hay, 3.5f, 0, -2.1f, -10, 1);
+    add(m_hay, 3.0f, 0.5f, -1.95f, 5, 1);
+    add(m_sign, 1.2f, 0, -3.4f, 0, 1);
+    add(m_cactus, -9, 0, 8, 30, 1);
+    add(m_cactus, 9.5f, 0, 7.5f, 200, 0.8f);
+    add(m_cactus, -11.5f, 0, -2, 120, 0.9f);
+    add(m_cactus, 12.5f, 0, 0.5f, 80, 1.1f);
+    add(m_cactus, 3.5f, 0, 12, 260, 1.2f);
+    // The campfire: a ring of stones, coals, logs leaning together
+    for (int i = 0; i < 9; i++) {
+        const float a = 2 * PI * i / 9;
+        add(m_stone, cosf(a) * 0.62f, 0, sinf(a) * 0.62f, i * 47.0f, 1);
+    }
+    render_obj_t* c = add(m_coals, 0, 0, 0, 0, 1);
+    c->emissive     = 1;
+    for (int i = 0; i < 4; i++) {
+        render_obj_t* l = add(m_log, cosf(i * PI / 2) * 0.28f, 0.22f, sinf(i * PI / 2) * 0.28f, -i * 90.0f, 1);
+        l->rot[2]       = turns(-38);  // lean in
+    }
+    // Ponies trot around the corral
+    const float pony_s = fit_height(m_pony, 1.35f);
+    for (int i = 0; i < 3; i++) {
+        const float a   = t * 0.55f + i * 2 * PI / 3;
+        const float r   = PROC_CORRAL_R * 0.62f;
+        const float bob = fabsf(sinf(t * 7.0f + i)) * 0.07f;
+        render_obj_t* p = add(m_pony, PROC_CORRAL_X + cosf(a) * r, bob, PROC_CORRAL_Z + sinf(a) * r,
+                              -a * 180 / PI, pony_s);
+        p->rot[0] = turns(3.0f * sinf(t * 7.0f + i));
+    }
+    // A tumbleweed rolls past now and then
+    const float tw = fmodf(t, 20.0f);
+    if (tw < 9.0f) {
+        const float   x = -12 + tw * 2.8f;
+        render_obj_t* w = add(m_tumble, x, fabsf(sinf(tw * 3.0f)) * 0.4f, -1.5f, 0, 1);
+        w->rot[2]       = turns(-x / 0.35f * 180 / PI);
+    }
+
+    render_frame(fb, objs, nobj, &light);
+    render_particles(fb, parts, fire_particles(t, fire));
+    draw_text(fb, t, t_ms);
+}

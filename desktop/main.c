@@ -6,7 +6,7 @@
 //
 //   ponycamp [blob] [--copies N] [--shot out.ppm --at MS] [--bench FRAMES] [--mesh N]
 //
-// Keys: 1-9 copies, Esc quits. --shot renders one frame at MS and writes it
+// Keys: 0 the show, 1-9 the bench with that many copies, Esc quits. --shot renders one frame at MS and writes it
 // as a PPM, without a window. --bench renders FRAMES frames at 1, 2 and 4
 // copies without a window and prints the render time (the badge's bench).
 
@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "demo.h"
+#include "render.h"
 
 static uint8_t* read_file(const char* path, size_t* size) {
     FILE* f = fopen(path, "rb");
@@ -47,10 +48,10 @@ static int write_ppm(const char* path, const uint16_t* fb) {
 }
 
 int main(int argc, char** argv) {
-    const char* blob_path = "data/pauw.bin";
+    const char* blob_path = "data/camp.bin";
     const char* shot      = NULL;
     uint32_t    at        = 0;
-    int         copies    = 1;
+    int         copies    = 0;  // 0: the show; N: the bench with N copies
     int         bench     = 0;
     int         mesh      = 0;
     for (int i = 1; i < argc; i++) {
@@ -80,36 +81,61 @@ int main(int argc, char** argv) {
         fprintf(stderr, "%s: %s\n", blob_path, demo_error());
         return 1;
     }
+    bench_init(&scene);
+    bench_set_mesh(mesh);
+    if (copies > 0) bench_set_copies(copies);
+    if (demo_init(&scene) != 0) {
+        fprintf(stderr, "demo_init failed\n");
+        return 1;
+    }
     for (uint32_t i = 0; i < scene.mesh_count; i++) {
         const demo_mesh_t* m = &scene.meshes[i];
         printf("%s: %u vertices, %u triangles, size %d x %d x %d\n", m->name, (unsigned)m->vertex_count,
                (unsigned)m->triangle_count, m->size[0], m->size[1], m->size[2]);
     }
-    demo_init(&scene);
-    demo_set_mesh(mesh);
-    demo_set_copies(copies);
 
     static uint16_t fb[DEMO_W * DEMO_H];
     if (shot != NULL) {
-        demo_render(fb, at);
-        printf("%u pixels drawn\n", (unsigned)demo_pixels_drawn());
+        if (copies > 0) {
+            bench_render(fb, at);
+        } else {
+            demo_render(fb, at);
+        }
+        printf("%u triangles, %u pixels drawn\n", (unsigned)render_triangles_drawn(),
+               (unsigned)render_pixels_drawn());
         return write_ppm(shot, fb) == 0 ? 0 : 1;
     }
 
     if (bench > 0) {
         static const int counts[] = {1, 2, 4};
         for (int c = 0; c < 3; c++) {
-            demo_set_copies(counts[c]);
-            uint64_t pix = 0;
-            const uint64_t t0 = SDL_GetPerformanceCounter();
+            bench_set_copies(counts[c]);
+            uint64_t       pix = 0;
+            const uint64_t t0  = SDL_GetPerformanceCounter();
             for (int f = 0; f < bench; f++) {
-                demo_render(fb, (uint32_t)(f * 1000 / 30));
-                pix += demo_pixels_drawn();
+                bench_render(fb, (uint32_t)(f * 1000 / 30));
+                pix += render_pixels_drawn();
             }
             const double ms = (SDL_GetPerformanceCounter() - t0) * 1000.0 / SDL_GetPerformanceFrequency() / bench;
             printf("BENCH copies %d: render %.3f ms, %llu pixels a frame\n", counts[c], ms,
                    (unsigned long long)(pix / bench));
         }
+        // The show: every 100 ms of its length
+        uint64_t       pix = 0, tris = 0;
+        double         worst = 0;
+        const unsigned n     = demo_length_ms() / 100;
+        const uint64_t t0    = SDL_GetPerformanceCounter();
+        for (unsigned f = 0; f < n; f++) {
+            const uint64_t a = SDL_GetPerformanceCounter();
+            demo_render(fb, f * 100);
+            const double ms = (SDL_GetPerformanceCounter() - a) * 1000.0 / SDL_GetPerformanceFrequency();
+            if (ms > worst) worst = ms;
+            pix += render_pixels_drawn();
+            tris += render_triangles_drawn();
+        }
+        const double ms = (SDL_GetPerformanceCounter() - t0) * 1000.0 / SDL_GetPerformanceFrequency() / n;
+        printf("BENCH show: render %.3f ms (worst %.3f), %llu triangles, %llu pixels a frame\n", ms, worst,
+               (unsigned long long)(tris / n), (unsigned long long)(pix / n));
         return 0;
     }
 
@@ -134,19 +160,25 @@ int main(int argc, char** argv) {
             if (e.type == SDL_KEYDOWN) {
                 const SDL_Keycode k = e.key.keysym.sym;
                 if (k == SDLK_ESCAPE) goto out;
-                if (k >= SDLK_1 && k <= SDLK_9) demo_set_copies(k - SDLK_0);
+                if (k >= SDLK_1 && k <= SDLK_9) bench_set_copies(copies = k - SDLK_0);
+                if (k == SDLK_0) copies = 0;
             }
         }
         const uint64_t t0 = SDL_GetPerformanceCounter();
-        demo_render(fb, SDL_GetTicks() - start);
+        if (copies > 0) {
+            bench_render(fb, SDL_GetTicks() - start);
+        } else {
+            demo_render(fb, SDL_GetTicks() - start);
+        }
         render += SDL_GetPerformanceCounter() - t0;
         frames++;
         SDL_UpdateTexture(tex, NULL, fb, DEMO_W * 2);
         SDL_RenderCopy(ren, tex, NULL, NULL);
         SDL_RenderPresent(ren);
         if (SDL_GetTicks() - beat >= 2000) {
-            printf("%d copies: %.3f ms render a frame, %u pixels\n", demo_copies(),
-                   render * 1000.0 / SDL_GetPerformanceFrequency() / frames, (unsigned)demo_pixels_drawn());
+            printf("%.3f ms render a frame, %u triangles, %u pixels\n",
+                   render * 1000.0 / SDL_GetPerformanceFrequency() / frames, (unsigned)render_triangles_drawn(),
+                   (unsigned)render_pixels_drawn());
             fflush(stdout);
             beat   = SDL_GetTicks();
             render = 0;
