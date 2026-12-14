@@ -3,8 +3,12 @@
 idf_component_register(
 	SRCS
 		"main.c"
-		"../src/demo.c"
+		"../src/render.c"
 		"../src/scene.c"
+		"../src/bench.c"
+		"../src/proc.c"
+		"../src/show.c"
+		"../src/text.c"
 	PRIV_REQUIRES
 		esp_app_format
 		esp_timer

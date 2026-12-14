@@ -4,15 +4,16 @@
 // PonyCamp demo 2027 on the Tanmatsu: the badge side of src/demo.c.
 //
 // The start follows tanmatsu-port-kit's example: crash record, SD log, build
-// stamp. Then the scene blob from /sd/ponycamp/pauw.bin goes to PSRAM and
+// stamp. Then the scene blob from /sd/ponycamp/camp.bin goes to PSRAM and
 // the demo draws 400x240 pictures, which tpk_display scales to the panel.
 //
-// The first milestone is a measurement: every frame's render time goes to
-// the SD log, 16 to a line, and a summary per number of copies.
+// Every frame's render time goes to the SD log, 16 to a line, and a
+// summary per phase (the show, or a number of bench copies).
 //
-// /sd/ponycamp/autorun.txt (debug builds): line 1 "bench", line 2 the
-// seconds for each of 1, 2 and 4 copies. The run then leaves by itself.
-// Without it: keys 1 to 9 set the copies, Esc leaves.
+// /sd/ponycamp/autorun.txt (debug builds): line 1 "show" or "bench", line 2
+// the seconds (for the bench: for each of 1, 2 and 4 copies). The run then
+// leaves by itself. Without it the show loops: keys 1 to 9 switch to the
+// bench with that many copies, 0 back to the show, Esc leaves.
 
 #include <stdio.h>
 #include <string.h>
@@ -24,6 +25,7 @@
 #include "bsp/power.h"
 #include "bsp/storage.h"
 #include "demo.h"
+#include "render.h"
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -39,7 +41,7 @@ static char const TAG[] = "ponycamp";
 
 #define SD_ROOT  "/sd"
 #define DATA_DIR SD_ROOT "/ponycamp"
-#define BLOB     DATA_DIR "/pauw.bin"
+#define BLOB     DATA_DIR "/camp.bin"
 
 static demo_scene_t scene;
 
@@ -114,7 +116,7 @@ typedef struct {
     uint32_t frames;
     uint64_t render_us, total_us;
     uint32_t min_us, max_us;
-    uint64_t pixels;
+    uint64_t pixels, triangles;
     uint32_t line[16];
     int      line_n;
     int64_t  start_us;
@@ -125,7 +127,7 @@ static void phase_begin(phase_t* p, int copies) {
     p->copies   = copies;
     p->min_us   = UINT32_MAX;
     p->start_us = esp_timer_get_time();
-    demo_set_copies(copies);
+    if (copies > 0) bench_set_copies(copies);
 }
 
 static void phase_line(phase_t* p) {
@@ -140,7 +142,8 @@ static void phase_line(phase_t* p) {
 static void phase_frame(phase_t* p, uint32_t render_us) {
     p->frames++;
     p->render_us += render_us;
-    p->pixels += demo_pixels_drawn();
+    p->pixels += render_pixels_drawn();
+    p->triangles += render_triangles_drawn();
     if (render_us < p->min_us) p->min_us = render_us;
     if (render_us > p->max_us) p->max_us = render_us;
     p->line[p->line_n++] = render_us;
@@ -153,11 +156,11 @@ static void phase_end(phase_t* p) {
     const float secs = (esp_timer_get_time() - p->start_us) / 1e6f;
     const float avg  = (float)p->render_us / p->frames;
     ESP_LOGI(TAG,
-             "BENCH copies %d: %lu frames in %.1f s = %.1f fps shown-loop; render avg %.2f ms (%.1f fps), min "
-             "%.2f, max %.2f; %lu triangles, %lu pixels a frame",
-             p->copies, (unsigned long)p->frames, secs, p->frames / secs, avg / 1000.0f, 1e6f / avg,
-             p->min_us / 1000.0f, p->max_us / 1000.0f, (unsigned long)(p->copies * scene.meshes[0].triangle_count),
-             (unsigned long)(p->pixels / p->frames));
+             "BENCH %s %d: %lu frames in %.1f s = %.1f fps shown-loop; render avg %.2f ms (%.1f fps), min "
+             "%.2f, max %.2f; %lu triangles drawn, %lu pixels a frame",
+             p->copies ? "copies" : "show", p->copies, (unsigned long)p->frames, secs, p->frames / secs,
+             avg / 1000.0f, 1e6f / avg, p->min_us / 1000.0f, p->max_us / 1000.0f,
+             (unsigned long)(p->triangles / p->frames), (unsigned long)(p->pixels / p->frames));
     tpk_sdlog_flush();
 }
 
@@ -239,15 +242,25 @@ void app_main(void) {
         ESP_LOGI(TAG, "%s: %lu vertices, %lu triangles, texture %lux%lu", m->name, (unsigned long)m->vertex_count,
                  (unsigned long)m->triangle_count, (unsigned long)m->tex_w, (unsigned long)m->tex_h);
     }
-    demo_init(&scene);
+    bench_init(&scene);
+    if (demo_init(&scene) != 0) {
+        ESP_LOGE(TAG, "No memory for the procedural meshes");
+        leave();
+    }
+    ESP_LOGI(TAG, "%lu meshes", (unsigned long)scene.mesh_count);
 
-    // The bench: 1, 2 and 4 copies, `bench_s` seconds each
-    unsigned bench_s = 0;
+    // Autorun: "bench" (1, 2 and 4 copies, `run_s` seconds each) or "show"
+    unsigned run_s   = 0;
+    bool     bench_s = false;
 #ifndef PONYCAMP_RELEASE
     char what[32];
-    if (have_card && autorun_read(what, sizeof(what), &bench_s) && strcmp(what, "bench") != 0) {
-        ESP_LOGW(TAG, "AUTORUN: unknown '%s'", what);
-        bench_s = 0;
+    if (have_card && autorun_read(what, sizeof(what), &run_s)) {
+        if (strcmp(what, "bench") == 0) {
+            bench_s = true;
+        } else if (strcmp(what, "show") != 0) {
+            ESP_LOGW(TAG, "AUTORUN: unknown '%s'", what);
+            run_s = 0;
+        }
     }
 #endif
     static const int bench_copies[] = {1, 2, 4};
@@ -261,7 +274,7 @@ void app_main(void) {
 
     phase_t       phase;
     const int64_t start_us = esp_timer_get_time();
-    phase_begin(&phase, bench_s ? bench_copies[0] : 1);
+    phase_begin(&phase, bench_s ? bench_copies[0] : 0);
     unsigned frame = 0;
 
     for (;;) {
@@ -277,7 +290,7 @@ void app_main(void) {
                 phase_end(&phase);
                 leave();
             }
-            if (event.type == INPUT_EVENT_TYPE_KEYBOARD && event.args_keyboard.ascii >= '1' &&
+            if (event.type == INPUT_EVENT_TYPE_KEYBOARD && event.args_keyboard.ascii >= '0' &&
                 event.args_keyboard.ascii <= '9') {
                 phase_end(&phase);
                 phase_begin(&phase, event.args_keyboard.ascii - '0');
@@ -285,9 +298,9 @@ void app_main(void) {
         }
         tpk_crashlog_progress();
 
-        if (bench_s && esp_timer_get_time() - phase.start_us >= (int64_t)bench_s * 1000000) {
+        if (run_s && esp_timer_get_time() - phase.start_us >= (int64_t)run_s * 1000000) {
             phase_end(&phase);
-            if (++bench_step == (int)(sizeof(bench_copies) / sizeof(bench_copies[0]))) {
+            if (!bench_s || ++bench_step == (int)(sizeof(bench_copies) / sizeof(bench_copies[0]))) {
                 ESP_LOGI(TAG, "AUTORUN done");
                 leave();
             }
@@ -306,7 +319,12 @@ void app_main(void) {
             continue;
         }
         const int64_t t0 = esp_timer_get_time();
-        demo_render(pic, (uint32_t)((t0 - start_us) / 1000));
+        const uint32_t t_ms = (uint32_t)((t0 - start_us) / 1000);
+        if (phase.copies > 0) {
+            bench_render(pic, t_ms);
+        } else {
+            demo_render(pic, t_ms);
+        }
         const uint32_t render_us = (uint32_t)(esp_timer_get_time() - t0);
         tpk_display_present_async(pic);
         phase_frame(&phase, render_us);
