@@ -531,9 +531,10 @@ static HOT void draw_tri(core_t* k, const tri_t* t, int tx0, int ty0) {
                     if (plain) {
                         crow[x] = (uint16_t)tx;
                     } else {
-                        int32_t r = (int32_t)(((int64_t)(tx >> 11) * lr + fr) >> 16);
-                        int32_t g = (int32_t)(((int64_t)((tx >> 5) & 63) * lg + fg) >> 16);
-                        int32_t b = (int32_t)(((int64_t)(tx & 31) * lb + fb) >> 16);
+                        // 32-bit only: the light as 8.8 times the channel
+                        int32_t r = ((int32_t)(tx >> 11) * (lr >> 8) + (fr >> 8)) >> 8;
+                        int32_t g = ((int32_t)((tx >> 5) & 63) * (lg >> 8) + (fg >> 8)) >> 8;
+                        int32_t b = ((int32_t)(tx & 31) * (lb >> 8) + (fb >> 8)) >> 8;
                         r         = r < 0 ? 0 : r > 31 ? 31 : r;
                         g         = g < 0 ? 0 : g > 63 ? 63 : g;
                         b         = b < 0 ? 0 : b > 31 ? 31 : b;
@@ -605,7 +606,7 @@ static void draw_tiles(core_t* k) {
         const int tx0 = (tile % TILES_X) * TILE_W, ty0 = (tile / TILES_X) * TILE_H;
         const int tw  = DEMO_W - tx0 < TILE_W ? DEMO_W - tx0 : TILE_W;
         const int th  = DEMO_H - ty0 < TILE_H ? DEMO_H - ty0 : TILE_H;
-        for (int i = 0; i < TILE_W * TILE_H; i++) k->tile_depth[i] = 0.0f;
+        memset(k->tile_depth, 0, sizeof(float) * TILE_W * TILE_H);  // 0.0f: infinitely far
         if (R.background != NULL) {
             R.background(k->tile_colour, TILE_W, tx0, ty0, tw, th);
         } else {
