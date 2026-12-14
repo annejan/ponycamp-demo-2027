@@ -72,4 +72,9 @@ picture with badge_look (exposure 140 in a dark room).
 ## Decisions
 
 - Name: "PonyCamp demo 2027" (the human, 2026-12-14).
+- The event: PonyCamp 2027, theme "Country and Western", 12-15 August
+  2027 (the human, 2026-12-14). The demo is shown there: the deadline.
+  The theme is open for the content: Martin's camp diorama is the start,
+  a western look (cowboy hats, a saloon, tumbleweed, a lasso, a desert
+  sunset instead of the aurora) is the human's call.
 - Engine: small3dlib, desktop build first (the human agreed to the plan).
