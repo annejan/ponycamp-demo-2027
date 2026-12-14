@@ -10,6 +10,7 @@
 #include "text.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -168,6 +169,44 @@ static int finish(demo_scene_t* scene, builder_t* b, const char* name, uint16_t*
     return 0;
 }
 
+// Points the UVs of vertices [from, b->nv) at palette cell `cell`
+static void cell_uv(builder_t* b, int from, int cell) {
+    const float u = ((cell % 8) * 16 + 8) / (float)TEX, v = ((cell / 8) * 16 + 8) / (float)TEX;
+    for (int i = from; i < b->nv; i++) {
+        b->uv[i * 2]     = (int32_t)lroundf(u * 512.0f);
+        b->uv[i * 2 + 1] = (int32_t)lroundf(v * 512.0f);
+    }
+}
+
+// A blob: an ellipsoid of rx, ry, rz around (cx, cy, cz), a split octahedron
+static void blob(builder_t* b, float cx, float cy, float cz, float rx, float ry, float rz, int split) {
+    static const float base[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    static const int   faces[8][3] = {{2, 4, 0}, {2, 1, 4}, {2, 5, 1}, {2, 0, 5},
+                                      {3, 0, 4}, {3, 4, 1}, {3, 1, 5}, {3, 5, 0}};
+    for (int f = 0; f < 8; f++) {
+        const float* A = base[faces[f][0]];
+        const float* B = base[faces[f][1]];
+        const float* C = base[faces[f][2]];
+        for (int i = 0; i < split; i++) {
+            for (int j = 0; j < split - i; j++) {
+                v3 p[4];
+                const int ij[4][2] = {{i, j}, {i + 1, j}, {i, j + 1}, {i + 1, j + 1}};
+                for (int k = 0; k < 4; k++) {
+                    const float a = (float)ij[k][0] / split, c = (float)ij[k][1] / split, w = 1 - a - c;
+                    p[k] = v3_norm((v3){A[0] * w + B[0] * a + C[0] * c, A[1] * w + B[1] * a + C[1] * c,
+                                        A[2] * w + B[2] * a + C[2] * c});
+                }
+                int q[4];
+                for (int k = 0; k < 4; k++)
+                    q[k] = vtx(b, cx + p[k].x * rx, cy + p[k].y * ry, cz + p[k].z * rz, 0.5f + p[k].x * 0.5f,
+                               0.5f - p[k].y * 0.5f);
+                tri(b, q[0], q[2], q[1]);
+                if (j < split - i - 1) tri(b, q[1], q[2], q[3]);
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- textures
 
 static uint32_t hash(uint32_t x, uint32_t y, uint32_t seed) {
@@ -221,6 +260,39 @@ static uint16_t* tex_sand(void) {
             const float grain  = (hash(x, y, 5) & 255) / 255.0f;
             const float k      = 0.55f + 0.45f * n + 0.10f * ripple + 0.12f * (grain - 0.5f);
             t[y * TEX + x]     = rgb(0.78f * k, 0.55f * k, 0.34f * k);
+        }
+    }
+    return t;
+}
+
+// The pony field: grass, darker tufts, a few daisies
+static uint16_t* tex_grass(void) {
+    uint16_t* t = tex_new();
+    if (t == NULL) return NULL;
+    for (int y = 0; y < TEX; y++) {
+        for (int x = 0; x < TEX; x++) {
+            const float n     = fbm(x, y, 4, 21);
+            const float blade = (hash(x, y / 3, 9) & 255) / 255.0f;
+            const float k     = 0.55f + 0.40f * n + 0.18f * (blade - 0.5f);
+            uint16_t    c     = rgb(0.30f * k, 0.62f * k, 0.18f * k);
+            if ((hash(x / 2, y / 2, 31) & 1023) == 0) c = rgb(0.95f, 0.95f, 0.85f);  // a daisy
+            t[y * TEX + x] = c;
+        }
+    }
+    return t;
+}
+
+// Solid colours in 16x16 cells (8 x 8 cells), with a little noise; a
+// part's UVs all point at the centre of its cell (cell_uv)
+static uint16_t* tex_palette(const float (*colours)[3], int count) {
+    uint16_t* t = tex_new();
+    if (t == NULL) return NULL;
+    for (int y = 0; y < TEX; y++) {
+        for (int x = 0; x < TEX; x++) {
+            const int    c = (y / 16) * 8 + x / 16;
+            const float* k = colours[c < count ? c : 0];
+            const float  n = 0.92f + 0.08f * ((hash(x, y, 77) & 255) / 255.0f);
+            t[y * TEX + x] = rgb(k[0] * n, k[1] * n, k[2] * n);
         }
     }
     return t;
@@ -537,6 +609,82 @@ static void build_ball(builder_t* b, float r) {
     }
 }
 
+// A tree: a trunk and a lumpy crown; a poplar when tall and thin
+static void build_tree(builder_t* b, int pal_trunk, int pal_leaf, float h, float w) {
+    int from = b->nv;
+    cylinder(b, (v3){0, 0, 0}, (v3){0, 1, 0}, w * 0.12f, h * 0.45f, 6, 1, 0);
+    cell_uv(b, from, pal_trunk);
+    from = b->nv;
+    blob(b, 0, h * 0.62f, 0, w * 0.55f, h * 0.38f, w * 0.55f, 2);
+    blob(b, w * 0.25f, h * 0.5f, w * 0.1f, w * 0.4f, h * 0.22f, w * 0.4f, 1);
+    blob(b, -w * 0.2f, h * 0.48f, -w * 0.15f, w * 0.38f, h * 0.2f, w * 0.38f, 1);
+    cell_uv(b, from, pal_leaf);
+}
+
+// The camper palette: cells 0..
+enum { C_JEANS, C_SKIN, C_HAT, C_BOOT, C_SHIRT0 };
+static const float camper_colours[][3] = {
+    {0.18f, 0.25f, 0.48f}, {0.93f, 0.72f, 0.58f}, {0.55f, 0.36f, 0.18f}, {0.20f, 0.13f, 0.08f},
+    {0.85f, 0.15f, 0.20f}, {0.15f, 0.55f, 0.85f}, {0.95f, 0.75f, 0.10f}, {0.20f, 0.20f, 0.20f},
+    {0.55f, 0.20f, 0.70f}, {0.95f, 0.45f, 0.10f},
+    // the party tent: canvas, poles, the pink valance
+    {0.96f, 0.95f, 0.92f}, {0.30f, 0.30f, 0.32f}, {0.92f, 0.12f, 0.45f},
+};
+enum { C_CANVAS = 10, C_POLE, C_PINK };
+
+// A camper in a cowboy hat, 1.75 m, facing -z, arms down; `shirt` 0..5
+static void build_camper(builder_t* b, int shirt) {
+    int from = b->nv;
+    box(b, -0.17f, 0.08f, -0.08f, -0.03f, 0.85f, 0.08f, 1);  // legs
+    box(b, 0.03f, 0.08f, -0.08f, 0.17f, 0.85f, 0.08f, 1);
+    cell_uv(b, from, C_JEANS);
+    from = b->nv;
+    box(b, -0.18f, 0, -0.12f, -0.02f, 0.08f, 0.10f, 1);  // boots
+    box(b, 0.02f, 0, -0.12f, 0.18f, 0.08f, 0.10f, 1);
+    cell_uv(b, from, C_BOOT);
+    from = b->nv;
+    box(b, -0.21f, 0.85f, -0.11f, 0.21f, 1.42f, 0.11f, 1);    // shirt
+    box(b, -0.31f, 0.86f, -0.06f, -0.21f, 1.40f, 0.06f, 1);  // sleeves and arms
+    box(b, 0.21f, 0.86f, -0.06f, 0.31f, 1.40f, 0.06f, 1);
+    cell_uv(b, from, C_SHIRT0 + shirt % 6);
+    from = b->nv;
+    blob(b, 0, 1.55f, 0, 0.11f, 0.13f, 0.12f, 2);  // head
+    cell_uv(b, from, C_SKIN);
+    from = b->nv;
+    cylinder(b, (v3){0, 1.63f, 0}, (v3){0, 1, 0}, 0.25f, 0.02f, 10, 1, 1);  // brim
+    cylinder(b, (v3){0, 1.64f, 0}, (v3){0, 1, 0}, 0.12f, 0.15f, 8, 1, 1);  // crown
+    cell_uv(b, from, C_HAT);
+}
+
+// A party tent: four poles, a white roof with pink edges, 3 x 3 m
+static void build_gazebo(builder_t* b) {
+    int         from = b->nv;
+    const float r = 1.5f, h = 2.1f;
+    for (int i = 0; i < 4; i++)
+        cylinder(b, (v3){(i & 1 ? r : -r), 0, (i & 2 ? r : -r)}, (v3){0, 1, 0}, 0.035f, h, 5, 1, 0);
+    cell_uv(b, from, C_POLE);
+    from = b->nv;
+    const v3 c[4] = {{-r, h, -r}, {r, h, -r}, {r, h, r}, {-r, h, r}};
+    const v3 top  = {0, h + 0.8f, 0};
+    for (int i = 0; i < 4; i++) {
+        const v3  p = c[i], q = c[(i + 1) % 4];
+        const int a = vtx(b, p.x, p.y, p.z, 0, 0), d = vtx(b, q.x, q.y, q.z, 0, 0);
+        const int t = vtx(b, top.x, top.y, top.z, 0, 0);
+        tri(b, a, t, d);  // seen from outside and from below
+        tri(b, a, d, t);
+    }
+    cell_uv(b, from, C_CANVAS);
+    from = b->nv;
+    for (int i = 0; i < 4; i++) {  // the valance
+        const v3 p = c[i], q = c[(i + 1) % 4];
+        face(b, (v3){p.x, h - 0.25f, p.z}, (v3){q.x, h - 0.25f, q.z}, (v3){q.x, h, q.z}, (v3){p.x, h, p.z}, 0, 0,
+             1, 1);
+        face(b, (v3){q.x, h - 0.25f, q.z}, (v3){p.x, h - 0.25f, p.z}, (v3){p.x, h, p.z}, (v3){q.x, h, q.z}, 0, 0,
+             1, 1);
+    }
+    cell_uv(b, from, C_PINK);
+}
+
 int proc_build(demo_scene_t* scene) {
     builder_t b = {0};
     failed      = 0;
@@ -545,7 +693,7 @@ int proc_build(demo_scene_t* scene) {
     uint16_t* rock = tex_rock();
 
     build_ground(&b);
-    if (finish(scene, &b, "ground", tex_sand()) != 0) return -1;
+    if (finish(scene, &b, "ground", tex_grass()) != 0) return -1;
     build_mesa(&b, 1, 6.0f, 5.0f);
     if (finish(scene, &b, "mesa1", rock) != 0) return -1;
     build_mesa(&b, 2, 4.5f, 7.0f);
@@ -570,6 +718,20 @@ int proc_build(demo_scene_t* scene) {
     if (finish(scene, &b, "coals", tex_coals()) != 0) return -1;
     build_cactus(&b, 3.0f);
     if (finish(scene, &b, "cactus", tex_cactus()) != 0) return -1;
+    // The pony field's own: trees, campers, the party tent
+    static const float tree_colours[][3] = {{0.32f, 0.22f, 0.14f}, {0.20f, 0.42f, 0.14f}, {0.26f, 0.50f, 0.18f}};
+    build_tree(&b, 0, 1, 9.0f, 2.2f);
+    if (finish(scene, &b, "poplar", tex_palette(tree_colours, 3)) != 0) return -1;
+    build_tree(&b, 0, 2, 6.0f, 4.5f);
+    if (finish(scene, &b, "oak", tex_palette(tree_colours, 3)) != 0) return -1;
+    for (int i = 0; i < 6; i++) {
+        char name[16];
+        snprintf(name, sizeof(name), "camper%d", i);
+        build_camper(&b, i);
+        if (finish(scene, &b, name, tex_palette(camper_colours, 13)) != 0) return -1;
+    }
+    build_gazebo(&b);
+    if (finish(scene, &b, "gazebo", tex_palette(camper_colours, 13)) != 0) return -1;
     build_corral(&b, PROC_CORRAL_R, 14);
     if (finish(scene, &b, "corral", wood) != 0) return -1;
     box(&b, -0.5f, 0, -0.3f, 0.5f, 0.5f, 0.3f, 1.0f);

@@ -22,7 +22,8 @@ static render_obj_t        objs[RENDER_MAX_OBJECTS];
 static int                 nobj;
 
 static const demo_mesh_t *m_ground, *m_mesa[3], *m_tent[3], *m_tipi, *m_poles, *m_log, *m_stone, *m_coals,
-    *m_cactus, *m_corral, *m_hay, *m_tumble, *m_sign, *m_pony, *m_caravan, *m_bitter, *m_goat, *m_cavia;
+    *m_cactus, *m_corral, *m_hay, *m_tumble, *m_sign, *m_pony, *m_caravan, *m_bitter, *m_goat, *m_cavia,
+    *m_poplar, *m_oak, *m_camper[6], *m_gazebo, *m_peacock;
 
 static uint64_t (*clock_us)(void);
 static demo_stages_t stages;
@@ -70,6 +71,7 @@ static float clampf(float v, float lo, float hi) {
 static void overlay_init(void);
 
 static float smooth(float e0, float e1, float x) {
+    if (!(e1 > e0)) return x >= e0 ? 1.0f : 0.0f;
     const float t = clampf((x - e0) / (e1 - e0), 0, 1);
     return t * t * (3 - 2 * t);
 }
@@ -138,6 +140,15 @@ int demo_init(demo_scene_t* s) {
     m_bitter   = demo_find_mesh(s, "bitterbal");
     m_goat     = demo_find_mesh(s, "geit");
     m_cavia    = demo_find_mesh(s, "cavia");
+    m_poplar   = demo_find_mesh(s, "poplar");
+    m_oak      = demo_find_mesh(s, "oak");
+    m_gazebo   = demo_find_mesh(s, "gazebo");
+    m_peacock  = demo_find_mesh(s, "pauw");
+    for (int i = 0; i < 6; i++) {
+        char name[16];
+        snprintf(name, sizeof(name), "camper%d", i);
+        m_camper[i] = demo_find_mesh(s, name);
+    }
     return 0;
 }
 
@@ -443,8 +454,8 @@ static const struct {
     {&font_big_hi, "& Western", GOLD},
     {&font_big_hi, "12 - 15", CREAM},
     {&font_big_hi, "August 2027", GOLD},
-    {&font_small_hi, "Ponies - tents - campfire", CREAM},
-    {&font_small_hi, "Camp under the stars", CREAM},
+    {&font_small_hi, "Ponies, goats & peacocks", CREAM},
+    {&font_small_hi, "Every year, the pony field", CREAM},
     {&font_small_hi, "Saddle up, partner!", GOLD},
     {&font_big_hi, "Zonder deFEEST...", CREAM},
     {&font_big_hi, "...is het kut", CREAM},
@@ -512,7 +523,7 @@ static void timeline_build(void) {
     tl.away0 = tl.back0 = tl.back1 = tl.upload0 = tl.upload1 = tl.met = -1;
     nkeys = ncues = nbursts = 0;
 
-    int brk = -1, drop = -1, first = song.count > 1 ? 1 : 0;
+    int brk = -1, drop = -1, build = -1, first = song.count > 1 ? 1 : 0;
     for (int i = 0; i < song.count; i++) {
         if (song.sec[i].kind == SEC_BREAK && brk < 0) brk = i;
         if (song.sec[i].kind == SEC_DROP && (drop < 0 || (brk >= 0 && drop < brk && i > brk))) drop = i;
@@ -530,6 +541,7 @@ static void timeline_build(void) {
     // Sunset to night, done before the break (or at 57% of the song)
     tl.night1 = 0.57f * L;
     if (brk >= 0 && song.sec[brk].start < tl.night1) tl.night1 = song.sec[brk].start;
+    if (tl.night1 < fminf(4 * bar, 0.5f * L)) tl.night1 = fminf(4 * bar, 0.5f * L);
     tl.night0 = 0.35f * tl.night1;
     tl.sun1   = 0.88f * tl.night1;
 
@@ -537,6 +549,7 @@ static void timeline_build(void) {
     if (brk >= 0) {
         tl.away0 = song.sec[brk].start + 0.5f * bar;
         const song_section_t* b = brk + 1 < song.count && song.sec[brk + 1].kind == SEC_BUILD ? &song.sec[brk + 1] : NULL;
+        build    = b ? brk + 1 : -1;
         tl.back0 = b ? b->start : song.sec[brk].end - 2 * bar;
         tl.back1 = b ? b->end - bar : song.sec[brk].end;
         if (b) {
@@ -545,9 +558,14 @@ static void timeline_build(void) {
         }
         if (brk + 1 < song.count) tl.met = (b && brk + 2 < song.count) ? song.sec[brk + 2].start : song.sec[brk + 1].start;
     }
-    const song_section_t* last = &song.sec[song.count - 1];
-    tl.finale0 = last->kind == SEC_OUTRO ? last->start : L - 8 * bar;
+    // The finale: over the outro, or over a last section with room for it
+    const int             fin  = song.count - 1;
+    const song_section_t* last = &song.sec[fin];
+    const int finale = fin > first && (last->kind == SEC_OUTRO || last->kind == SEC_RIFF || last->kind == SEC_VERSE ||
+                                       last->kind == SEC_CHORUS);
+    tl.finale0 = finale ? last->start : L + 1.0f;
     tl.finale1 = L;
+    if (first == 0) tl.coin = -100.0f;  // one section: no room for the logo
 
     // Text: the talk goes out in order over the sections that have room
     static const int talk[][2] = {{T_COUNTRY, T_WESTERN}, {T_DATES, T_AUGUST}, {T_PONIES, -1},
@@ -563,10 +581,12 @@ static void timeline_build(void) {
             case SEC_RIFF:
             case SEC_VERSE:
             case SEC_CHORUS: {
-                if (i == first) break;  // the logo's
+                if (i == 0 || i == first || (finale && i == fin)) break;  // the title's, the logo's, the finale's
                 const int halves = x->bars >= 12 ? 2 : 1;
                 for (int h = 0; h < halves && said < (int)(sizeof(talk) / sizeof(talk[0])); h++, said++) {
-                    const float h0 = a + (e - a) * h / halves + 1.0f, h1 = fminf(a + (e - a) * (h + 1) / halves - 0.5f, h0 + 9.0f);
+                    float h0 = a + (e - a) * h / halves + 1.0f;
+                    if (h0 < tl.coin + 9.5f && tl.coin > 0) h0 = tl.coin + 9.5f;  // after the logo
+                    const float h1 = fminf(a + (e - a) * (h + 1) / halves - 0.5f, h0 + 9.0f);
                     const int   big = texts[talk[said][0]].font == &font_big_hi;
                     cue(talk[said][0], h0, h1, big ? 60 : 390);
                     if (talk[said][1] >= 0) cue(talk[said][1], h0 + 1.0f, h1, 146);
@@ -580,11 +600,11 @@ static void timeline_build(void) {
                 }
                 break;
             case SEC_BUILD:
-                if (tl.upload0 >= 0 && a == tl.upload0 - 0.5f) cue(T_UPLOAD, tl.upload0, tl.upload1, 330);
+                if (i == build) cue(T_UPLOAD, tl.upload0, tl.upload1, 330);
                 break;
             case SEC_DROP:
                 if (a == tl.met) {
-                    cue(T_DONE, a, a + 2.5f, 330);
+                    if (build >= 0) cue(T_DONE, a, a + 2.5f, 330);
                     cue(T_MET, a + 0.3f, a + 7.0f, 60);
                     cue(T_ALTIJD, a + 1.3f, a + 7.0f, 150);
                 } else if (said < (int)(sizeof(talk) / sizeof(talk[0]))) {
@@ -597,9 +617,11 @@ static void timeline_build(void) {
                 break;
         }
     }
-    cue(T_FINAL, tl.finale0 + 1.0f, tl.finale1 - 1.0f, 40);
-    cue(T_FINAL2, tl.finale0 + 2.0f, tl.finale1 - 1.0f, 130);
-    cue(T_PRODUCTION, tl.finale0 + 4.0f, tl.finale1 - 1.0f, 318);
+    if (finale) {
+        cue(T_FINAL, tl.finale0 + 1.0f, tl.finale1 - 1.0f, 40);
+        cue(T_FINAL2, tl.finale0 + 2.0f, tl.finale1 - 1.0f, 130);
+        cue(T_PRODUCTION, tl.finale0 + 4.0f, tl.finale1 - 1.0f, 318);
+    }
 
     // Fireworks: at the night's choruses, all through the drops, at the outro
     for (int i = 0; i < song.count; i++) {
@@ -660,8 +682,15 @@ static int camera_cut(float t, float pos[3], float at[3]) {
 // Props pitch in one by one on the beat, fly away at the break, come back
 // in the build. camp_offset gives the prop's lift and spin; 0: not there.
 
-#define CAMP_PROPS 40
-static int camp_props;  // counted by demo_render each frame
+static int camp_props;       // counted by demo_render each frame
+static int camp_total = 29;  // how many there were in the last frame
+
+// Props land one by one over [from, to): on whole beats when there is room
+static float prop_step(float from, float to) {
+    const float beat = 60.0f / song.bpm;
+    const float step = (to - from) / (float)(camp_total > 0 ? camp_total : 1);
+    return step >= beat ? floorf(step / beat) * beat : step >= 0.5f * beat ? 0.5f * beat : fmaxf(step, 0.02f);
+}
 
 static float landing(float t, float land) {
     if (t >= land) {  // a bounce, dying away
@@ -673,15 +702,10 @@ static float landing(float t, float land) {
 }
 
 static int camp_offset(int k, float t, float* lift, float* spin, float* side) {
-    const float beat = 60.0f / song.bpm;
-    float       step = (tl.pitch1 - tl.pitch0) / CAMP_PROPS;
-    step             = step >= beat ? floorf(step / beat) * beat : beat * 0.5f;
-    const float land = tl.pitch0 + k * step;
+    const float land = tl.pitch0 + k * prop_step(tl.pitch0, tl.pitch1);
     *spin = *side = 0.0f;
     if (tl.back0 >= 0) {
-        float bstep = (tl.back1 - tl.back0) / CAMP_PROPS;
-        bstep       = bstep >= beat ? floorf(bstep / beat) * beat : beat * 0.5f;
-        const float back = tl.back0 + k * bstep;
+        const float back = tl.back0 + k * prop_step(tl.back0, tl.back1);
         if (t >= back - 0.6f) {
             *lift = landing(t, back);
             return 1;
@@ -836,8 +860,8 @@ static void overlay_init(void) {
     for (int i = 0; i < TEXTS; i++) {
         if (text_img[i] == NULL) text_img[i] = overlay_text(texts[i].font, texts[i].text, texts[i].colour, texts[i].font == &font_big_hi ? 5 : 3);
     }
-    if (bar_img == NULL && (bar_img = overlay_image_alloc(16, 2)) != NULL) {
-        for (int i = 0; i < 32; i++) bar_img->argb[i] = 0xFF000000u | GOLD;
+    if (bar_img == NULL && (bar_img = overlay_image_alloc(64, 4)) != NULL) {  // the PPA scales at most 16x
+        for (int i = 0; i < 64 * 4; i++) bar_img->argb[i] = 0xFF000000u | GOLD;
     }
     if (scroll_strip == NULL) scroll_strip = overlay_text(&font_small_hi, greetings, 0xFFE060, 3);
     for (int i = 0; i < 2 && scroll_strip != NULL; i++) {
@@ -890,7 +914,7 @@ void demo_overlay(ov_frame_t* f, uint32_t t_ms) {
     if (t > tl.finale0) {
         const float in = smooth(tl.finale0, tl.finale0 + 1.0f, t) * (1.0f - smooth(tl.finale1 - 0.8f, tl.finale1, t));
         if (logo != NULL) {
-            const float size = 0.45f * (0.85f + 0.15f * in) * (1.0f + 0.06f * kick);
+            const float size = 0.45f * (0.85f + 0.15f * in) * (1.0f + 0.15f * kick);
             const int   w = (int)(logo->w * size), h = (int)(logo->h * size);
             overlay_add(f, logo, (OV_W - w) / 2, 250 - h / 2, w, h, (int)(255 * in), false);
         }
@@ -902,7 +926,7 @@ void demo_overlay(ov_frame_t* f, uint32_t t_ms) {
     if (bar_img != NULL && tl.upload0 >= 0 && t > tl.upload0 && t < tl.upload1 + 2.5f) {
         const float fill = clampf((t - tl.upload0) / (tl.upload1 - tl.upload0), 0, 1);
         const float in   = smooth(tl.upload0, tl.upload0 + 0.5f, t) * (1.0f - smooth(tl.upload1 + 1.5f, tl.upload1 + 2.5f, t));
-        const int   w    = 16 + (int)(fill * 584);
+        const int   w    = 64 + (int)(fill * 536);
         overlay_add(f, bar_img, 100, 390, w, 16, (int)(255 * in), false);
     }
 
@@ -912,11 +936,10 @@ void demo_overlay(ov_frame_t* f, uint32_t t_ms) {
         if (img == NULL || t < c->start || t > c->end) continue;
         const float in  = smooth(c->start, c->start + 0.8f, t);
         const float out = 1.0f - smooth(c->end - 0.8f, c->end, t);
-        // slide in from above while it fades in, then bounce on the kick
-        const float s = 1.0f + 0.05f * kick;
-        const int   w = (int)(img->w * s), h = (int)(img->h * s);
-        const int   y = c->y - (int)((1.0f - in) * 40) - (h - img->h) / 2;
-        overlay_add(f, img, (OV_W - w) / 2, y, w, h, (int)(255 * in * out), false);
+        // slide in from above while it fades in, then hop on the kick (a
+        // hop, not a swell: the PPA scales in steps of 1/16)
+        const int y = c->y - (int)((1.0f - in) * 40) - (int)(7.0f * kick);
+        overlay_add(f, img, (OV_W - img->w) / 2, y, img->w, img->h, (int)(255 * in * out), false);
     }
 }
 
@@ -990,19 +1013,20 @@ void demo_render(uint16_t* fb, uint32_t t_ms) {
         40.0f,
     };
 
-    // The scene: the desert stays, the camp comes and goes
+    // The scene: the pony field stays, with its row of poplars and a few
+    // oaks; the camp comes and goes
     nobj       = 0;
     camp_props = 0;
     add(m_ground, 0, 0, 0, 0, 1);
-    add(m_mesa[0], -14, 0, 24, 10, 1.6f);
-    add(m_mesa[1], 7, 0, 27, 40, 1.5f);
-    add(m_mesa[2], 21, 0, 21, 75, 1.4f);
-    add(m_mesa[2], -26, 0, 17, 200, 1.5f);
-    add(m_cactus, -9, 0, 8, 30, 1);
-    add(m_cactus, 9.5f, 0, 7.5f, 200, 0.8f);
-    add(m_cactus, -11.5f, 0, -2, 120, 0.9f);
-    add(m_cactus, 12.5f, 0, 0.5f, 80, 1.1f);
-    add(m_cactus, 3.5f, 0, 12, 260, 1.2f);
+    for (int i = 0; i < 11; i++) {
+        const float x = -25.0f + i * 5.0f + 1.2f * sinf(i * 2.3f);
+        add(m_poplar, x, proc_ground_height(x, 22), 22.0f + 1.5f * sinf(i * 1.7f), i * 37.0f, 0.9f + 0.2f * frand(i, 3));
+    }
+    add(m_oak, -12, 0, 9, 30, 1.1f);
+    add(m_oak, 12.5f, 0, 8, 200, 0.9f);
+    add(m_oak, -13, 0, -3, 120, 1.0f);
+    add(m_oak, 14, 0, -1, 80, 1.2f);
+    add(m_oak, 18, proc_ground_height(18, 15), 15, 10, 1.3f);
     // the fire first, then the camp around it
     for (int i = 0; i < 9; i++) {
         const float a = 2 * PI * i / 9;
@@ -1025,8 +1049,47 @@ void demo_render(uint16_t* fb, uint32_t t_ms) {
     camp(m_hay, 3.5f, 0, -2.1f, -10, 1, t);
     camp(m_hay, 3.0f, 0.5f, -1.95f, 5, 1, t);
     camp(m_sign, 1.6f, 0, -6.2f, -15, 1, t);
-    if (m_goat) camp(m_goat, 4.3f, 0, -2.6f, -60 + 10 * sinf(t), fit_height(m_goat, 0.75f), t);
+    if (m_gazebo) camp(m_gazebo, 3.6f, 0, 7.2f, 8, 1, t);
+    // The goats graze around the hay and steal from it
+    for (int i = 0; m_goat && i < 3; i++) {
+        const float a = t * (0.12f + 0.03f * i) + i * 2.1f;
+        camp(m_goat, 3.2f + 1.3f * cosf(a), 0, -2.6f + 0.9f * sinf(a) - 0.4f * i, -a * 180 / PI + 90 * (i & 1),
+             fit_height(m_goat, 0.7f + 0.05f * i), t);
+    }
     if (m_cavia) camp(m_cavia, -1.3f, 0, -0.9f, 200 + 25 * sinf(t * 0.7f), fit_length(m_cavia, 0.35f), t);
+
+    // The peacocks: two strut the field, one keeps watch on the hay; they
+    // turn on the beat in the party
+    for (int i = 0; m_peacock && i < 3; i++) {
+        float x, y = 0, z, yaw;
+        if (i == 2) {
+            x = 3.0f, y = 1.0f, z = -1.95f, yaw = 150 + 20 * sinf(t * 0.4f);
+        } else {
+            const float a = t * 0.09f * (i ? -1 : 1) + i * PI;
+            x = (i ? -1.5f : 1.2f) + 1.6f * cosf(a), z = -4.5f + 1.2f * sinf(a);
+            yaw = -a * 180 / PI + (i ? 180 : 0);
+        }
+        if (party) yaw += 45.0f * kick * ((beat_count(t) + i) & 1 ? 1 : -1);
+        render_obj_t* p = camp(m_peacock, x, y, z, yaw, fit_height(m_peacock, 0.95f), t);
+        if (p && i < 2) p->pos[1] = metres(0.03f * fabsf(sinf(t * 5.0f + i)));
+    }
+
+    // deFEEST around the fire: they sit (low) by day, stand at night, and
+    // jump and sway on the kick in the party. One feeds the ponies.
+    for (int i = 0; i < 6; i++) {
+        if (m_camper[i] == NULL) continue;
+        float x, z, yaw;
+        if (i == 5) {
+            x = PROC_CORRAL_X - PROC_CORRAL_R - 0.5f, z = PROC_CORRAL_Z - 0.4f, yaw = -90;
+        } else {
+            const float a = i * 2 * PI / 5 + 0.4f + (party ? 0.15f * sinf(t * 0.8f) : 0.0f);
+            x = cosf(a) * 1.6f, z = sinf(a) * 1.6f;
+            yaw = 90 - a * 180 / PI;  // facing the fire
+        }
+        const float hop = party ? 0.28f * kick * ((beat_count(t) + i) % 3 != 0) : 0.0f;
+        render_obj_t* c = camp(m_camper[i], x, hop, z, yaw, 1, t);
+        if (c) c->rot[2] = turns((party ? 9.0f : 2.0f) * sinf(t * (party ? song.bpm / 60.0f * PI : 1.3f) + i));
+    }
 
     // Ponies trot around the corral, and dance in the party: a jump on the
     // kick, a rear every other beat. The first one never leaves.
@@ -1063,6 +1126,7 @@ void demo_render(uint16_t* fb, uint32_t t_ms) {
         if (w) w->rot[2] = turns(-x / 0.35f * 180 / PI);
     }
 
+    camp_total = camp_props;
     t0 = now();
     render_set_particles(parts, nparts);
     render_frame(fb, objs, nobj, &light);

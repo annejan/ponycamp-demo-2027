@@ -51,22 +51,38 @@ static int parse(song_t* s, const char* text, char* error, int error_size) {
             s->length_s = strtof(b, NULL);
         } else if (got >= 2 && (a[0] >= '0' && a[0] <= '9')) {
             const int k = kind_of(b);
-            if (k < 0 || s->count >= SONG_MAX_SECTIONS) {
+            if (k < 0) {
                 snprintf(error, error_size, "line %d: '%s'?", n, b);
+                return -1;
+            }
+            if (s->count >= SONG_MAX_SECTIONS) {
+                snprintf(error, error_size, "line %d: more than %d sections", n, SONG_MAX_SECTIONS);
                 return -1;
             }
             song_section_t* x = &s->sec[s->count++];
             x->bar            = atoi(a);
             x->kind           = (sec_kind_t)k;
             x->kick           = k == SEC_BREAK ? KICK_NONE : KICK_ALL;
-            if (got >= 3) x->kick = strcmp(c, "nokick") == 0 ? KICK_NONE : strcmp(c, "half") == 0 ? KICK_HALF : KICK_ALL;
+            if (got >= 3) {
+                if (strcmp(c, "nokick") == 0) {
+                    x->kick = KICK_NONE;
+                } else if (strcmp(c, "half") == 0) {
+                    x->kick = KICK_HALF;
+                } else if (strcmp(c, "kick") == 0) {
+                    x->kick = KICK_ALL;
+                } else {
+                    snprintf(error, error_size, "line %d: '%s'? (kick, nokick or half)", n, c);
+                    return -1;
+                }
+            }
         } else {
             snprintf(error, error_size, "line %d: '%s'?", n, a);
             return -1;
         }
     }
-    if (s->bpm < 40 || s->bpm > 300 || s->length_s <= 0 || s->count == 0 || s->sec[0].bar != 0) {
-        snprintf(error, error_size, "needs bpm, length and a section at bar 0");
+    if (!(s->bpm >= 40 && s->bpm <= 300) || !(s->length_s >= 4 && s->length_s <= 3600) || s->count == 0 ||
+        s->sec[0].bar != 0) {
+        snprintf(error, error_size, "needs bpm (40-300), length (4-3600 s) and a section at bar 0");
         return -1;
     }
     s->bar_s = 240.0f / s->bpm;
@@ -78,8 +94,13 @@ static int parse(song_t* s, const char* text, char* error, int error_size) {
         }
         x->start = x->bar * s->bar_s;
         x->end   = i + 1 < s->count ? s->sec[i + 1].bar * s->bar_s : s->length_s;
-        x->bars  = (int)lroundf((x->end - x->start) / s->bar_s);
+        if (x->start >= s->length_s - 0.5f * s->bar_s) {
+            snprintf(error, error_size, "bar %d starts at or past the length", x->bar);
+            return -1;
+        }
         if (x->end > s->length_s) x->end = s->length_s;
+        x->bars = (int)lroundf((x->end - x->start) / s->bar_s);
+        if (x->bars < 1) x->bars = 1;
     }
     return 0;
 }
