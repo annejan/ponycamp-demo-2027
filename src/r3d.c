@@ -451,6 +451,9 @@ static void bin(core_t* k) {
 
 // ---------------------------------------------------------------- pixels
 
+static const uint8_t bayer[4][4] = {
+    {8, 136, 40, 168}, {200, 72, 232, 104}, {56, 184, 24, 152}, {248, 120, 216, 88}};
+
 static HOT void draw_tri(core_t* k, const tri_t* t, int tx0, int ty0) {
     const int x_lo = tx0, x_hi = tx0 + TILE_W - 1 < DEMO_W - 1 ? tx0 + TILE_W - 1 : DEMO_W - 1;
     const int y_lo = t->by0 > ty0 ? t->by0 : ty0;
@@ -506,6 +509,7 @@ static HOT void draw_tri(core_t* k, const tri_t* t, int tx0, int ty0) {
             dfg = (int32_t)(t->ax[P_FG] * 65536.0f);
             dfb = (int32_t)(t->ax[P_FB] * 65536.0f);
         }
+        const uint8_t* dither = bayer[y & 3];
         uint16_t* crow = k->tile_colour + (y - ty0) * TILE_W - tx0;
         float*    zrow = k->tile_depth + (y - ty0) * TILE_W - tx0;
         // Texture coordinates exact at the ends of runs of 8, straight between
@@ -531,10 +535,12 @@ static HOT void draw_tri(core_t* k, const tri_t* t, int tx0, int ty0) {
                     if (plain) {
                         crow[x] = (uint16_t)tx;
                     } else {
-                        // 32-bit only: the light as 8.8 times the channel
-                        int32_t r = ((int32_t)(tx >> 11) * (lr >> 8) + (fr >> 8)) >> 8;
-                        int32_t g = ((int32_t)((tx >> 5) & 63) * (lg >> 8) + (fg >> 8)) >> 8;
-                        int32_t b = ((int32_t)(tx & 31) * (lb >> 8) + (fb >> 8)) >> 8;
+                        // 32-bit only: the light as 8.8 times the channel, plus a
+                        // 4x4 ordered dither below the RGB565 step: no bands
+                        const int32_t d = dither[x & 3];
+                        int32_t r = ((int32_t)(tx >> 11) * (lr >> 8) + (fr >> 8) + d) >> 8;
+                        int32_t g = ((int32_t)((tx >> 5) & 63) * (lg >> 8) + (fg >> 8) + d) >> 8;
+                        int32_t b = ((int32_t)(tx & 31) * (lb >> 8) + (fb >> 8) + d) >> 8;
                         r         = r < 0 ? 0 : r > 31 ? 31 : r;
                         g         = g < 0 ? 0 : g > 63 ? 63 : g;
                         b         = b < 0 ? 0 : b > 31 ? 31 : b;
