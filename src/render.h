@@ -76,6 +76,13 @@ void render_set_background(render_background_fn fn);
 #define RENDER_DEBUG_NO_LIGHT   2
 #define RENDER_DEBUG_NO_PIXEL   4
 void render_set_debug(int flags);
+// Where each core's time went in the last render_frame, in microseconds
+typedef struct {
+    uint32_t vert_us, tri_us, bin_us;            // set-up: vertices, triangles, tiles
+    uint32_t bg_us, raster_us, part_us, copy_us; // the tiles it drew
+    uint32_t verts, tris;                        // vertices worked, triangles set up
+} render_stats_t;
+render_stats_t render_stats(int core);
 // Microseconds each core worked on the last render_frame (setup and tiles)
 uint32_t render_band_us(int band);
 void     render_set_clock(uint64_t (*now_us)(void));

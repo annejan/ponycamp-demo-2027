@@ -101,8 +101,10 @@ Render time per frame (`demo_render`, one core, 400x240, PPA to
   WAV from /sd/ponycamp/music.wav (src/music.c, bit-exact with ffmpeg's
   decoder), a reader task on core 0 keeps a ring of 16 blocks full, the
   audio task decodes and resamples to 44100 Hz. The show's clock is the
-  music's, scaled to the show's 60 s. Until the human picks a track, a
-  stand-in made by tools/make_tune.py (CC0, boom-chick in G, 112 bpm).
+  music's, scaled to the show's 60 s. Until the human picks a track, the
+  stand-in is made by tools/make_party.py (CC0): country house at 128 bpm, 32 bars =
+  60 s, Am F C G, banjo hook, cowbell in the drop at 37.5 s. The human,
+  2026-12-15: "boring ass contry music . . this should be a party".
 - "at-least 25 FPS since we are in PAL teretory": the show must hold
   25 fps on the badge, 40 ms a frame.
 

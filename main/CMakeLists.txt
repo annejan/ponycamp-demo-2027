@@ -34,6 +34,10 @@ target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-unused-variable -Wno-unused
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE RENDER_PROBE)
 
+# The renderer: float math without errno or strict IEEE order, so floorf,
+# ceilf, sqrtf and fminf are instructions, not library calls
+set_source_files_properties("../src/r3d.c" PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math;-fno-finite-math-only")
+
 # The 3D picture's size: PONYCAMP_W and PONYCAMP_H in the environment at
 # build time (default 400x240, which the PPA scales 2x to the panel)
 if(DEFINED ENV{PONYCAMP_W} AND DEFINED ENV{PONYCAMP_H})

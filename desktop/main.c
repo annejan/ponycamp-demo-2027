@@ -177,7 +177,7 @@ int main(int argc, char** argv) {
                    (unsigned long long)(pix / bench));
         }
         // The show: every 100 ms of its length
-        uint64_t       pix = 0, tris = 0, st_sky = 0, st_scene = 0, st_part = 0, st_text = 0;
+        uint64_t       pix = 0, tris = 0, st_sky = 0, st_scene = 0, st_part = 0, st_text = 0, rs[2][9] = {{0}};
         double         worst = 0;
         const unsigned n     = demo_length_ms() / 100;
         const uint64_t t0    = SDL_GetPerformanceCounter();
@@ -190,12 +190,24 @@ int main(int argc, char** argv) {
             tris += render_triangles_drawn();
             const demo_stages_t st = demo_stages();
             st_sky += st.sky, st_scene += st.scene, st_part += st.particles, st_text += st.text;
+            for (int c = 0; c < 2; c++) {
+                const render_stats_t r = render_stats(c);
+                rs[c][0] += r.vert_us, rs[c][1] += r.tri_us, rs[c][2] += r.bin_us, rs[c][3] += r.bg_us;
+                rs[c][4] += r.raster_us, rs[c][5] += r.part_us, rs[c][6] += r.copy_us, rs[c][7] += r.verts;
+                rs[c][8] += r.tris;
+            }
         }
         const double ms = (SDL_GetPerformanceCounter() - t0) * 1000.0 / SDL_GetPerformanceFrequency() / n;
         printf("BENCH show: render %.3f ms (worst %.3f), %llu triangles, %llu pixels a frame\n", ms, worst,
                (unsigned long long)(tris / n), (unsigned long long)(pix / n));
         printf("BENCH show stages: sky %.3f ms, scene %.3f, particles %.3f, text %.3f\n", st_sky / 1000.0 / n,
                st_scene / 1000.0 / n, st_part / 1000.0 / n, st_text / 1000.0 / n);
+        for (int c = 0; c < 2; c++)
+            printf("BENCH core %d: vertices %.3f ms, triangles %.3f, bins %.3f | sky %.3f, raster %.3f, "
+                   "particles %.3f, copy %.3f | %llu vertices, %llu triangles set up\n",
+                   c, rs[c][0] / 1000.0 / n, rs[c][1] / 1000.0 / n, rs[c][2] / 1000.0 / n, rs[c][3] / 1000.0 / n,
+                   rs[c][4] / 1000.0 / n, rs[c][5] / 1000.0 / n, rs[c][6] / 1000.0 / n,
+                   (unsigned long long)(rs[c][7] / n), (unsigned long long)(rs[c][8] / n));
         return 0;
     }
 

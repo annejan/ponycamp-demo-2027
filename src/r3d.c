@@ -95,6 +95,8 @@ typedef struct {
     int       bin_start[TILES + 1];
     int       bin_count[TILES];
     vert_t*   verts;               // MAX_VERTS
+    pvert_t*  pverts;              // the same, projected (those in front of the near plane)
+    render_stats_t stats;
     uint8_t*  vflags;              // per vertex: in front of the near plane
     int       obj_first, obj_last; // the objects this core sets up
     uint32_t  pixels, triangles, us;
@@ -156,10 +158,11 @@ static int init(void) {
         k->tris        = big_alloc(sizeof(tri_t) * MAX_TRIS);
         k->bin_index   = big_alloc(sizeof(uint16_t) * MAX_BINS);
         k->verts       = big_alloc(sizeof(vert_t) * MAX_VERTS);
+        k->pverts      = big_alloc(sizeof(pvert_t) * MAX_VERTS);
         k->vflags      = big_alloc(MAX_VERTS);
         k->tile_colour = fast_alloc(sizeof(uint16_t) * TILE_W * TILE_H);
         k->tile_depth  = fast_alloc(sizeof(float) * TILE_W * TILE_H);
-        if (!k->tris || !k->bin_index || !k->verts || !k->vflags || !k->tile_colour || !k->tile_depth) return -1;
+        if (!k->tris || !k->bin_index || !k->verts || !k->pverts || !k->vflags || !k->tile_colour || !k->tile_depth) return -1;
     }
     R.ready = 1;
     return 0;
@@ -364,9 +367,7 @@ static void object_triangles(core_t* k, const render_obj_t* o) {
         const int       in = k->vflags[ix[0]] + k->vflags[ix[1]] + k->vflags[ix[2]];
         if (in == 0) continue;
         if (in == 3) {
-            pvert_t p[3];
-            for (int i = 0; i < 3; i++) project(&k->verts[ix[i]], &p[i]);
-            setup(k, &p[0], &p[1], &p[2], m, emissive, cull);
+            setup(k, &k->pverts[ix[0]], &k->pverts[ix[1]], &k->pverts[ix[2]], m, emissive, cull);
             continue;
         }
         // Cut at the near plane: one or two triangles
@@ -385,7 +386,10 @@ static void object_triangles(core_t* k, const render_obj_t* o) {
     }
 }
 
+static uint64_t now(void);
+
 static void object_vertices(core_t* k, const render_obj_t* o) {
+    const uint64_t     t0 = now();
     const demo_mesh_t* m  = o->mesh;
     const float        sc = o->scale / UNIT / UNIT;  // mesh units to metres
     float              A[3][3];
@@ -416,8 +420,13 @@ static void object_vertices(core_t* k, const render_obj_t* o) {
         } else {
             shade(o, w, n, sqrtf(v->x * v->x + v->y * v->y + v->z * v->z), v);
         }
+        if (k->vflags[i]) project(v, &k->pverts[i]);
     }
+    k->stats.verts += m->vertex_count;
+    const uint64_t t1 = now();
+    k->stats.vert_us += (uint32_t)(t1 - t0);
     object_triangles(k, o);
+    k->stats.tri_us += (uint32_t)(now() - t1);
 }
 
 // Bins: which triangles touch which tile, in drawing order
@@ -612,12 +621,14 @@ static void draw_tiles(core_t* k) {
         const int tx0 = (tile % TILES_X) * TILE_W, ty0 = (tile / TILES_X) * TILE_H;
         const int tw  = DEMO_W - tx0 < TILE_W ? DEMO_W - tx0 : TILE_W;
         const int th  = DEMO_H - ty0 < TILE_H ? DEMO_H - ty0 : TILE_H;
+        const uint64_t t0 = now();
         memset(k->tile_depth, 0, sizeof(float) * TILE_W * TILE_H);  // 0.0f: infinitely far
         if (R.background != NULL) {
             R.background(k->tile_colour, TILE_W, tx0, ty0, tw, th);
         } else {
             memset(k->tile_colour, 0, sizeof(uint16_t) * TILE_W * TILE_H);
         }
+        const uint64_t t1 = now();
         if (!(R.debug & RENDER_DEBUG_NO_PIXEL)) {
             for (int c = 0; c < CORES; c++) {
                 const core_t* src = &R.core[c];
@@ -626,10 +637,16 @@ static void draw_tiles(core_t* k) {
                 }
             }
         }
+        const uint64_t t2 = now();
         draw_particles(k, tx0, ty0, tw, th);
+        const uint64_t t3 = now();
         for (int y = 0; y < th; y++) {
             memcpy(R.fb + (ty0 + y) * DEMO_W + tx0, k->tile_colour + y * TILE_W, sizeof(uint16_t) * tw);
         }
+        k->stats.bg_us += (uint32_t)(t1 - t0);
+        k->stats.raster_us += (uint32_t)(t2 - t1);
+        k->stats.part_us += (uint32_t)(t3 - t2);
+        k->stats.copy_us += (uint32_t)(now() - t3);
     }
 }
 
@@ -639,7 +656,9 @@ static void core_setup(int c) {
     core_t* k = &R.core[c];
     k->ntris  = 0;
     for (int i = k->obj_first; i < k->obj_last; i++) object_vertices(k, &R.objs[R.order[i]]);
+    const uint64_t t0 = now();
     bin(k);
+    k->stats.bin_us += (uint32_t)(now() - t0);
 }
 
 static uint64_t now(void) {
@@ -693,7 +712,10 @@ void render_frame(uint16_t* out, const render_obj_t* objs, int count, const rend
     R.core[0].obj_last  = split;
     R.core[1].obj_first = split;
     R.core[1].obj_last  = count;
-    for (int c = 0; c < CORES; c++) R.core[c].pixels = R.core[c].triangles = 0;
+    for (int c = 0; c < CORES; c++) {
+        R.core[c].pixels = R.core[c].triangles = 0;
+        memset(&R.core[c].stats, 0, sizeof(render_stats_t));
+    }
 
     uint64_t t0 = now();
     if (R.worker_start) {
@@ -725,4 +747,10 @@ void render_frame(uint16_t* out, const render_obj_t* objs, int count, const rend
 void render_set_particles(const render_particle_t* parts, int count) {
     R.parts  = parts;
     R.nparts = count;
+}
+
+render_stats_t render_stats(int core) {
+    render_stats_t st = R.core[core & 1].stats;
+    st.tris           = (uint32_t)R.core[core & 1].ntris;
+    return st;
 }

@@ -268,7 +268,7 @@ static void probe(uint16_t* pic) {
     for (unsigned r = 0; r < sizeof(runs) / sizeof(runs[0]); r++) {
         render_set_debug(runs[r].flags);
         render_set_worker(runs[r].two ? worker_start : NULL, runs[r].two ? worker_join : NULL);
-        uint64_t total = 0, scene = 0, sky = 0, b0 = 0, b1 = 0, pixels = 0, tris = 0;
+        uint64_t total = 0, scene = 0, sky = 0, b0 = 0, b1 = 0, pixels = 0, tris = 0, rs[2][9] = {{0}};
         uint32_t worst = 0;
         const int n    = 120;
         for (int i = 0; i < n; i++) {
@@ -277,11 +277,22 @@ static void probe(uint16_t* pic) {
             const uint32_t us = (uint32_t)(esp_timer_get_time() - t0);
             total += us;
             if (us > worst) worst = us;
+            // shown, so the panel is not black during the probe (not timed)
+            if ((i & 3) == 3) {
+                tpk_display_present(pic);
+                tpk_display_present_wait();
+            }
             const demo_stages_t st = demo_stages();
             scene += st.scene;
             sky += st.sky;
             b0 += render_band_us(0);
             b1 += render_band_us(1);
+            for (int c = 0; c < 2; c++) {
+                const render_stats_t q = render_stats(c);
+                rs[c][0] += q.vert_us, rs[c][1] += q.tri_us, rs[c][2] += q.bin_us, rs[c][3] += q.bg_us;
+                rs[c][4] += q.raster_us, rs[c][5] += q.part_us, rs[c][6] += q.copy_us, rs[c][7] += q.verts;
+                rs[c][8] += q.tris;
+            }
             pixels += render_pixels_drawn();
             tris += render_triangles_drawn();
             if ((i & 15) == 15) vTaskDelay(1);
@@ -292,6 +303,13 @@ static void probe(uint16_t* pic) {
                  runs[r].name, total / 1000.0f / n, worst / 1000.0f, sky / 1000.0f / n, scene / 1000.0f / n,
                  b0 / 1000.0f / n, b1 / 1000.0f / n, (unsigned long long)(pixels / n),
                  (unsigned long long)(tris / n));
+        for (int c = 0; c < 2; c++)
+            ESP_LOGI(TAG,
+                     "PROBE   core %d: vertices %.2f ms, triangles %.2f, bins %.2f | sky %.2f, raster %.2f, "
+                     "particles %.2f, copy %.2f | %llu vertices, %llu triangles set up",
+                     c, rs[c][0] / 1000.0f / n, rs[c][1] / 1000.0f / n, rs[c][2] / 1000.0f / n,
+                     rs[c][3] / 1000.0f / n, rs[c][4] / 1000.0f / n, rs[c][5] / 1000.0f / n,
+                     rs[c][6] / 1000.0f / n, (unsigned long long)(rs[c][7] / n), (unsigned long long)(rs[c][8] / n));
         tpk_sdlog_flush();
     }
     render_set_debug(0);

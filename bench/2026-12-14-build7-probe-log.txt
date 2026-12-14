@@ -1,0 +1,23 @@
+I (2812) ponycamp: PonyCamp demo 2027 a2e4af2-dirty, ELF 4311f17bc, 400x240, z-buffer 2, main on core 0
+I (2862) tpk_display: Panel 480x800, PPA, double buffered
+I (2862) tpk_display: Picture 400x240 at 2.0000x by 2.0000x as 480x800 at 0,0
+I (3092) ponycamp: pauw: 1216 vertices, 1000 triangles, texture 128x128
+I (3092) ponycamp: geit: 1394 vertices, 1200 triangles, texture 128x128
+I (3092) ponycamp: paard: 1104 vertices, 900 triangles, texture 128x128
+I (3092) ponycamp: caravan: 1761 vertices, 1500 triangles, texture 128x128
+I (3092) ponycamp: cavia: 943 vertices, 800 triangles, texture 128x128
+I (3092) ponycamp: bitterbal: 172 vertices, 519 triangles, texture 128x128
+I (3092) ponycamp: defeest: 1328 vertices, 2652 triangles, texture 128x128
+I (4152) ponycamp: Overlay on the PPA; deFEEST logo loaded
+I (4182) ponycamp: Music: 60072 ms a loop, playing
+I (4182) ponycamp: 24 meshes
+I (4252) ponycamp: AUTORUN start: probe, 60 s
+I (4252) ponycamp: AUTORUN start: probe
+I (9802) ponycamp: PROBE as shown       render 45.97 ms (worst 52.01): sky 0.50, scene 45.18 (left 43.04, right 41.28); 70773 pixels, 3283 triangles a frame
+I (14942) ponycamp: PROBE no texture     render 42.33 ms (worst 48.87): sky 0.50, scene 41.55 (left 39.51, right 37.66); 70773 pixels, 3283 triangles a frame
+I (19832) ponycamp: PROBE no light       render 40.24 ms (worst 45.30): sky 0.49, scene 39.45 (left 37.45, right 35.71); 70773 pixels, 3283 triangles a frame
+I (22492) ponycamp: PROBE no pixel work  render 21.49 ms (worst 24.63): sky 0.50, scene 20.70 (left 18.92, right 17.13); 0 pixels, 0 triangles a frame
+I (31522) ponycamp: PROBE one core       render 74.89 ms (worst 88.14): sky 0.50, scene 74.11 (left 61.83, right 11.86); 70773 pixels, 3283 triangles a frame
+I (31542) ponycamp: AUTORUN done
+I (31542) ponycamp: Leaving
+I (31572) ponycamp: To the launcher
