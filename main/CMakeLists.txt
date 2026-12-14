@@ -31,3 +31,5 @@ idf_component_register(
 )
 # small3dlib leaves many locals and parameters unused
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-unused-variable -Wno-unused-function -Wno-unused-but-set-variable)
+
+target_compile_definitions(${COMPONENT_LIB} PRIVATE RENDER_PROBE)

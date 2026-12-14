@@ -224,6 +224,52 @@ static void phase_end(phase_t* p) {
     tpk_sdlog_flush();
 }
 
+// Where the time of a frame goes: the show at 120 fixed moments, with the
+// renderer's switches (RENDER_DEBUG_*), on two cores and on one.
+static void probe(uint16_t* pic) {
+    static const struct {
+        int         flags, two;
+        const char* name;
+    } runs[] = {
+        {0, 1, "as shown"},
+        {RENDER_DEBUG_NO_TEXTURE, 1, "no texture"},
+        {RENDER_DEBUG_NO_LIGHT, 1, "no light"},
+        {RENDER_DEBUG_NO_PIXEL, 1, "no pixel work"},
+        {0, 0, "one core"},
+    };
+    for (unsigned r = 0; r < sizeof(runs) / sizeof(runs[0]); r++) {
+        render_set_debug(runs[r].flags);
+        render_set_worker(runs[r].two ? worker_start : NULL, runs[r].two ? worker_join : NULL);
+        uint64_t total = 0, scene = 0, sky = 0, b0 = 0, b1 = 0, pixels = 0, tris = 0;
+        uint32_t worst = 0;
+        const int n    = 120;
+        for (int i = 0; i < n; i++) {
+            const int64_t t0 = esp_timer_get_time();
+            demo_render(pic, (uint32_t)i * 500);
+            const uint32_t us = (uint32_t)(esp_timer_get_time() - t0);
+            total += us;
+            if (us > worst) worst = us;
+            const demo_stages_t st = demo_stages();
+            scene += st.scene;
+            sky += st.sky;
+            b0 += render_band_us(0);
+            b1 += render_band_us(1);
+            pixels += render_pixels_drawn();
+            tris += render_triangles_drawn();
+            if ((i & 15) == 15) vTaskDelay(1);
+        }
+        ESP_LOGI(TAG,
+                 "PROBE %-14s render %.2f ms (worst %.2f): sky %.2f, scene %.2f (left %.2f, right %.2f); "
+                 "%llu pixels, %llu triangles a frame",
+                 runs[r].name, total / 1000.0f / n, worst / 1000.0f, sky / 1000.0f / n, scene / 1000.0f / n,
+                 b0 / 1000.0f / n, b1 / 1000.0f / n, (unsigned long long)(pixels / n),
+                 (unsigned long long)(tris / n));
+        tpk_sdlog_flush();
+    }
+    render_set_debug(0);
+    render_set_worker(worker_start, worker_join);
+}
+
 void app_main(void) {
     const bool crashed = tpk_crashlog_pending();
 #if !CONFIG_TPK_CRASHLOG
@@ -332,6 +378,11 @@ void app_main(void) {
     if (have_card && autorun_read(what, sizeof(what), &run_s)) {
         if (strcmp(what, "bench") == 0) {
             bench_s = true;
+        } else if (strcmp(what, "probe") == 0) {
+            ESP_LOGI(TAG, "AUTORUN start: probe");
+            probe(pictures[0]);
+            ESP_LOGI(TAG, "AUTORUN done");
+            leave();
         } else if (strcmp(what, "show") != 0) {
             ESP_LOGW(TAG, "AUTORUN: unknown '%s'", what);
             run_s = 0;

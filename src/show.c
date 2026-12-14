@@ -29,6 +29,7 @@ static demo_stages_t stages;
 
 void demo_set_clock(uint64_t (*now_us)(void)) {
     clock_us = now_us;
+    render_set_clock(now_us);
 }
 
 demo_stages_t demo_stages(void) {
@@ -182,7 +183,53 @@ static uint16_t rgbf(float r, float g, float b) {
 }
 
 // The sky: a gradient from the horizon up, the sun, the stars
+// The sky is worked out here once a frame and painted by both halves of the
+// renderer at the same time (render_set_background), each over its columns.
+#define SKY_GLOW 40
+#define SKY_SUN  13
+static struct {
+    uint32_t row_pair[DEMO_H];  // two dithered pixels of each row
+    struct {
+        int16_t  x, y;
+        uint16_t c;
+    } star[sizeof(stars) / sizeof(stars[0])];
+    int      nstar;
+    int      sun_x, sun_y, sun_on;
+    uint16_t glow_k[SKY_GLOW * SKY_GLOW + 1];  // 0..256 for each squared distance, fade included
+    uint8_t  glow_core[SKY_GLOW * SKY_GLOW + 1];
+} sky;
+
+static void sky_paint(uint16_t* fb, int x0, int x1) {
+    for (int y = 0; y < DEMO_H; y++) {
+        const uint32_t pair = sky.row_pair[y];
+        uint32_t*      row  = (uint32_t*)(fb + y * DEMO_W);
+        for (int x = x0 / 2; x < x1 / 2; x++) row[x] = pair;
+    }
+    for (int i = 0; i < sky.nstar; i++) {
+        if (sky.star[i].x >= x0 && sky.star[i].x < x1) fb[sky.star[i].y * DEMO_W + sky.star[i].x] = sky.star[i].c;
+    }
+    if (!sky.sun_on) return;
+    // core: (1, 0.85, 0.55), glow: (1, 0.6, 0.3), in RGB565 steps
+    static const int core[3] = {31, 54, 17}, glow[3] = {31, 38, 9};
+    for (int dy = -SKY_GLOW; dy <= SKY_GLOW; dy++) {
+        const int py = sky.sun_y + dy;
+        if (py < 0 || py >= DEMO_H) continue;
+        for (int dx = -SKY_GLOW; dx <= SKY_GLOW; dx++) {
+            const int px = sky.sun_x + dx;
+            const int d2 = dx * dx + dy * dy;
+            if (px < x0 || px >= x1 || d2 > SKY_GLOW * SKY_GLOW) continue;
+            const int  k  = sky.glow_k[d2];
+            const int* to = sky.glow_core[d2] ? core : glow;
+            uint16_t*  o  = fb + py * DEMO_W + px;
+            const int  r = *o >> 11, g = (*o >> 5) & 63, b = *o & 31;
+            *o = (uint16_t)((r + ((to[0] - r) * k >> 8)) << 11 | (g + ((to[1] - g) * k >> 8)) << 5 |
+                            (b + ((to[2] - b) * k >> 8)));
+        }
+    }
+}
+
 static void draw_sky(uint16_t* fb, float t, const float cam[3], const float sun_dir[3], float night) {
+    (void)fb;
     // The horizon's screen row: a point far ahead at the camera's height
     float ahead[3] = {cam[0] + sun_dir[0] * 0, cam[1], cam[2] + 40};
     int   hx, hy = DEMO_H / 2;
@@ -213,13 +260,12 @@ static void draw_sky(uint16_t* fb, float t, const float cam[3], const float sun_
             r = mixf(mr, zr, k), g = mixf(mg, zg, k), b = mixf(mb, zb, k);
         }
         // a little dither between the two nearest RGB565 values
-        const uint32_t c0   = rgbf(r, g, b);
-        const uint32_t c1   = rgbf(r + 0.5f / 31, g + 0.5f / 63, b + 0.5f / 31);
-        const uint32_t pair = (y & 1) ? (c1 | c0 << 16) : (c0 | c1 << 16);  // little endian: x even first
-        uint32_t*      row  = (uint32_t*)(fb + y * DEMO_W);
-        for (int x = 0; x < DEMO_W / 2; x++) row[x] = pair;
+        const uint32_t c0 = rgbf(r, g, b);
+        const uint32_t c1 = rgbf(r + 0.5f / 31, g + 0.5f / 63, b + 0.5f / 31);
+        sky.row_pair[y]   = (y & 1) ? (c1 | c0 << 16) : (c0 | c1 << 16);  // little endian: x even first
     }
     // Stars
+    sky.nstar          = 0;
     const float star_k = smooth(0.45f, 0.9f, night);
     if (star_k > 0) {
         for (unsigned i = 0; i < sizeof(stars) / sizeof(stars[0]); i++) {
@@ -228,32 +274,26 @@ static void draw_sky(uint16_t* fb, float t, const float cam[3], const float sun_
             if (!render_project(p, &sx, &sy, &depth) || sx < 0 || sx >= DEMO_W || sy < 0 || sy >= DEMO_H) continue;
             const float tw = 0.75f + 0.25f * sinf(t * 3.0f + i * 1.7f);
             const float v  = stars[i].b / 255.0f * star_k * tw;
-            fb[sy * DEMO_W + sx] = rgbf(v, v, v * 0.9f + 0.1f * star_k);
+            sky.star[sky.nstar].x   = (int16_t)sx;
+            sky.star[sky.nstar].y   = (int16_t)sy;
+            sky.star[sky.nstar++].c = rgbf(v, v, v * 0.9f + 0.1f * star_k);
         }
     }
     // The sun: a disc with a glow, low over the mesas
     const float sp[3] = {cam[0] + sun_dir[0] * 28, cam[1] + sun_dir[1] * 28, cam[2] + sun_dir[2] * 28};
-    int         sx, sy;
-    if (night < 0.95f && render_project(sp, &sx, &sy, &depth)) {
-        const int   rad  = 13, glow = 40;
-        const float fade = 1.0f - night;
-        for (int dy = -glow; dy <= glow; dy++) {
-            const int py = sy + dy;
-            if (py < 0 || py >= DEMO_H) continue;
-            for (int dx = -glow; dx <= glow; dx++) {
-                const int px = sx + dx;
-                if (px < 0 || px >= DEMO_W) continue;
-                const int d2 = dx * dx + dy * dy;
-                if (d2 > glow * glow) continue;
-                uint16_t*   o = fb + py * DEMO_W + px;
-                float       k = d2 <= rad * rad ? 1.0f : 0.35f * (1.0f - sqrtf((float)d2) / glow);
-                k *= fade;
-                const float r = ((*o >> 11) / 31.0f) * (1 - k) + 1.0f * k;
-                const float g = (((*o >> 5) & 63) / 63.0f) * (1 - k) + (d2 <= rad * rad ? 0.85f : 0.6f) * k;
-                const float b = ((*o & 31) / 31.0f) * (1 - k) + (d2 <= rad * rad ? 0.55f : 0.3f) * k;
-                *o            = rgbf(r, g, b);
+    sky.sun_on        = night < 0.95f && render_project(sp, &sky.sun_x, &sky.sun_y, &depth);
+    if (sky.sun_on) {
+        static float glow_shape[SKY_GLOW * SKY_GLOW + 1];
+        static int   ready;
+        if (!ready) {
+            for (int d2 = 0; d2 <= SKY_GLOW * SKY_GLOW; d2++) {
+                sky.glow_core[d2] = d2 <= SKY_SUN * SKY_SUN;
+                glow_shape[d2]    = sky.glow_core[d2] ? 1.0f : 0.35f * (1.0f - sqrtf((float)d2) / SKY_GLOW);
             }
+            ready = 1;
         }
+        const float fade = 1.0f - night;
+        for (int d2 = 0; d2 <= SKY_GLOW * SKY_GLOW; d2++) sky.glow_k[d2] = (uint16_t)(glow_shape[d2] * fade * 256);
     }
 }
 
@@ -399,6 +439,7 @@ void demo_render(uint16_t* fb, uint32_t t_ms) {
                           {(int32_t)lroundf(pitch * 512 / (2 * PI)), (int32_t)lroundf(yaw * 512 / (2 * PI)), 0},
                           512};
     render_camera(&cam);
+    render_set_background(sky_paint);
     uint64_t t0 = now();
     draw_sky(fb, t, pos, sun, night);
     uint64_t t1 = now();

@@ -140,10 +140,27 @@ static DEMO_HOT void triangle_setup(const S3L_PixelInfo* p) {
 }
 
 static inline DEMO_HOT void render_pixel(S3L_PixelInfo* p) {
+#ifdef RENDER_PROBE
+    if (rs.debug & RENDER_DEBUG_NO_PIXEL) {
+        pixels++;
+        return;
+    }
+#endif
     if (p->triangleID != tri_id) {
         tri_id = p->triangleID;
         triangle_setup(p);
+#ifdef RENDER_PROBE
+        if (rs.debug & RENDER_DEBUG_NO_LIGHT) plain = 1;
+#endif
     }
+#ifdef RENDER_PROBE
+    if (rs.debug & RENDER_DEBUG_NO_TEXTURE) {
+        uint16_t* px = rs.fb + p->y * DEMO_W + p->x + BAND_X0;
+        pixels++;
+        *px = 0x8410;
+        return;
+    }
+#endif
     // UVs are S3L units, 512 a texture width; the texture is 128x128 and
     // repeats.
     const S3L_Unit u  = S3L_interpolateBarycentric(uv0.x, uv1.x, uv2.x, p->barycentric);
@@ -163,6 +180,8 @@ static inline DEMO_HOT void render_pixel(S3L_PixelInfo* p) {
 }
 
 void RC(draw)(void) {
+    const uint64_t start = rs.clock_us ? rs.clock_us() : 0;
+    if (rs.background) rs.background(rs.fb, BAND_X0, BAND_X0 + RENDER_BAND_W);
     pixels    = 0;
     triangles = 0;
     tri_id    = UINT32_MAX;
@@ -190,6 +209,7 @@ void RC(draw)(void) {
     scene3d.camera.focalLength = rs.focal * RENDER_BANDS;
     S3L_newFrame();
     S3L_drawScene(scene3d);
+    rs.band_us[RC_BAND] = rs.clock_us ? (uint32_t)(rs.clock_us() - start) : 0;
 }
 
 uint8_t RC(zbuf)(int x, int y) {

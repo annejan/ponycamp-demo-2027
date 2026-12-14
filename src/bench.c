@@ -43,6 +43,7 @@ static void sky(uint16_t* out) {
 }
 
 void bench_render(uint16_t* out, uint32_t t_ms) {
+    render_set_background(NULL);
     sky(out);
     const demo_mesh_t* m    = &scene->meshes[mesh_index];
     const int32_t      span = m->size[0] > m->size[2] ? m->size[0] : m->size[2];  // turning

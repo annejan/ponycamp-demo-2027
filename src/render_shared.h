@@ -26,6 +26,10 @@ typedef struct {
     float                 cam_pos[3];
     int32_t               cam_matrix[4][4];  // small3dlib's S3L_Mat4: [column][row]
     int32_t               focal;
+    void (*background)(uint16_t* fb, int x0, int x1);
+    int                   debug;
+    uint64_t (*clock_us)(void);
+    uint32_t              band_us[RENDER_BANDS];
 } render_shared_t;
 
 extern render_shared_t render_shared;

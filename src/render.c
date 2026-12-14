@@ -20,6 +20,22 @@ void render_set_worker(void (*start)(void (*fn)(void)), void (*join)(void)) {
     worker_join  = join;
 }
 
+void render_set_background(void (*fn)(uint16_t* fb, int x0, int x1)) {
+    render_shared.background = fn;
+}
+
+void render_set_debug(int flags) {
+    render_shared.debug = flags;
+}
+
+void render_set_clock(uint64_t (*now_us)(void)) {
+    render_shared.clock_us = now_us;
+}
+
+uint32_t render_band_us(int band) {
+    return render_shared.band_us[band & 1];
+}
+
 void render_camera(const render_cam_t* cam) {
     rc0_prepare_camera(cam);
 }

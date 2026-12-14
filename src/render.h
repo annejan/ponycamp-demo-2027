@@ -63,4 +63,18 @@ uint32_t render_band_pixels(int band);
 // The left and right halves draw at the same time when the platform gives a
 // worker on the other core: start(fn) runs fn there, join() waits for it.
 // Without one they draw one after the other.
+// Paints the background of columns x0 to x1 (not included) of the picture,
+// called by each half before it draws its triangles, on its own core.
+void render_set_background(void (*fn)(uint16_t* fb, int x0, int x1));
+
+// Switches for measuring (RENDER_DEBUG_*): what a pixel costs without its
+// texture read, its light, or anything after small3dlib's depth test.
+#define RENDER_DEBUG_NO_TEXTURE 1
+#define RENDER_DEBUG_NO_LIGHT   2
+#define RENDER_DEBUG_NO_PIXEL   4
+void render_set_debug(int flags);
+// Microseconds the half took in the last render_frame (background included)
+uint32_t render_band_us(int band);
+void     render_set_clock(uint64_t (*now_us)(void));
+
 void render_set_worker(void (*start)(void (*fn)(void)), void (*join)(void));
