@@ -582,8 +582,20 @@ static inline uint16_t add565(uint16_t a, uint32_t r, uint32_t g, uint32_t b) {
     return (uint16_t)(r << 11 | g << 5 | b);
 }
 
-static void draw_particles(core_t* k, int tx0, int ty0, int tw, int th) {
-    for (int i = 0; i < R.nparts; i++) {
+// Particles on the screen, worked out once a frame
+#define MAX_PARTS 512
+typedef struct {
+    int16_t  sx, sy, rad;
+    uint16_t r2;
+    float    iw;
+    uint8_t  cr, cg, cb, strength;
+} spart_t;
+static spart_t spart[MAX_PARTS];
+static int     nspart;
+
+static void project_particles(void) {
+    nspart = 0;
+    for (int i = 0; i < R.nparts && nspart < MAX_PARTS; i++) {
         const render_particle_t* q = &R.parts[i];
         float                    c[3];
         if (q->strength == 0) continue;
@@ -594,21 +606,38 @@ static void draw_particles(core_t* k, int tx0, int ty0, int tw, int th) {
         int         rad = (int)(q->size * s);
         if (rad < 1) rad = 1;
         if (rad > 24 * DEMO_W / 400) rad = 24 * DEMO_W / 400;
-        if (sx + rad < tx0 || sx - rad >= tx0 + tw || sy + rad < ty0 || sy - rad >= ty0 + th) continue;
-        const float    iw = 1.0f / c[2];
-        const uint32_t cr = q->colour >> 11, cg = (q->colour >> 5) & 63, cb = q->colour & 31;
-        const int      r2 = rad * rad;
+        if (sx + rad < 0 || sx - rad >= DEMO_W || sy + rad < 0 || sy - rad >= DEMO_H) continue;
+        spart_t* p  = &spart[nspart++];
+        p->sx       = (int16_t)sx;
+        p->sy       = (int16_t)sy;
+        p->rad      = (int16_t)rad;
+        p->r2       = (uint16_t)(rad * rad);
+        p->iw       = 1.0f / c[2];
+        p->cr       = (uint8_t)(q->colour >> 11);
+        p->cg       = (uint8_t)((q->colour >> 5) & 63);
+        p->cb       = (uint8_t)(q->colour & 31);
+        p->strength = q->strength;
+    }
+}
+
+static void draw_particles(core_t* k, int tx0, int ty0, int tw, int th) {
+    for (int i = 0; i < nspart; i++) {
+        const spart_t* q   = &spart[i];
+        const int      rad = q->rad;
+        if (q->sx + rad < tx0 || q->sx - rad >= tx0 + tw || q->sy + rad < ty0 || q->sy - rad >= ty0 + th) continue;
+        const uint32_t r2 = q->r2;
         for (int dy = -rad; dy <= rad; dy++) {
-            const int py = sy + dy;
+            const int py = q->sy + dy;
             if (py < ty0 || py >= ty0 + th) continue;
             for (int dx = -rad; dx <= rad; dx++) {
-                const int px = sx + dx;
-                const int d2 = dx * dx + dy * dy;
+                const int      px = q->sx + dx;
+                const uint32_t d2 = (uint32_t)(dx * dx + dy * dy);
                 if (px < tx0 || px >= tx0 + tw || d2 > r2) continue;
                 const int o = (py - ty0) * TILE_W + (px - tx0);
-                if (iw < k->tile_depth[o]) continue;
-                const uint32_t a = (uint32_t)q->strength * (uint32_t)(r2 - d2) / (uint32_t)r2;
-                k->tile_colour[o] = add565(k->tile_colour[o], cr * a >> 8, cg * a >> 8, cb * a >> 8);
+                if (q->iw < k->tile_depth[o]) continue;
+                // a one-pixel spark is all core: full strength
+                const uint32_t a = r2 == 1 ? q->strength : (uint32_t)q->strength * (r2 - d2) / r2;
+                k->tile_colour[o] = add565(k->tile_colour[o], q->cr * a >> 8, q->cg * a >> 8, q->cb * a >> 8);
             }
         }
     }
@@ -728,6 +757,7 @@ void render_frame(uint16_t* out, const render_obj_t* objs, int count, const rend
         R.core[0].us = (uint32_t)(now() - t0);
         phase_setup_1();
     }
+    project_particles();
     R.next_tile = 0;
     t0          = now();
     if (R.worker_start) {

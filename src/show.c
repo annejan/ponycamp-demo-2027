@@ -339,7 +339,9 @@ static void draw_sky(uint16_t* fb, float t, const float cam[3], const float sun_
 
 #define FLAMES 36
 #define EMBERS 48
-static render_particle_t parts[FLAMES + EMBERS];
+#define BULBS  64
+#define SPARKS 300
+static render_particle_t parts[FLAMES + EMBERS + BULBS + SPARKS];
 
 static float frand(uint32_t i, uint32_t salt) {
     uint32_t h = i * 2654435761u ^ salt * 2246822519u;
@@ -374,6 +376,134 @@ static int fire_particles(float t, float strength) {
         p->size              = 0.025f;
         p->colour            = rgbf(1.0f, 0.45f + 0.3f * frand(i, 16), 0.1f);
         p->strength          = (uint8_t)(clampf(strength * (1.0f - age), 0, 1) * 255);
+    }
+    return n;
+}
+
+// ---------------------------------------------------------------- party
+// The music (tools/make_party.py) is 128 beats a minute: 32 bars of 1.875 s.
+// The kick plays from 7.5 to 30 s and from the drop at 37.5 s to the end.
+
+#define BPM 128.0f
+
+static float kick_pulse(float t) {
+    if (!((t >= 7.5f && t < 30.0f) || t >= 37.5f)) return 0.0f;
+    const float b = t * (BPM / 60.0f);
+    return expf(-(b - floorf(b)) * 5.0f);
+}
+
+static float beat_count(float t) {
+    return floorf(t * (BPM / 60.0f));
+}
+
+// Party colours, RGB 0..1
+static const float palette[6][3] = {
+    {1.0f, 0.15f, 0.55f}, {0.2f, 0.85f, 1.0f}, {1.0f, 0.85f, 0.1f},
+    {0.45f, 1.0f, 0.3f},  {0.7f, 0.3f, 1.0f},  {1.0f, 0.45f, 0.1f},
+};
+
+// Festoon lights over the camp: from the caravan to the tipi, over the
+// tents and the fire to the corral. Each span sags between its ends.
+static const float anchors[][3] = {
+    {-6.6f, 2.3f, 1.0f}, {-5.8f, 3.4f, 4.8f}, {-3.2f, 2.0f, 2.6f}, {-1.0f, 2.2f, 4.1f},
+    {1.8f, 2.2f, 4.6f},  {0.0f, 3.0f, -0.6f}, {3.0f, 2.0f, -1.9f}, {4.6f, 1.6f, -0.9f},
+};
+#define ANCHORS ((int)(sizeof(anchors) / sizeof(anchors[0])))
+
+static int festoon(render_particle_t* out, float t) {
+    const float on = smooth(7.0f, 9.0f, t);
+    if (on <= 0.0f) return 0;
+    const int   per   = BULBS / (ANCHORS - 1);
+    const float kick  = kick_pulse(t);
+    const int   beat  = (int)beat_count(t);
+    const int   drop  = t >= 37.5f;
+    int         n     = 0;
+    for (int s = 0; s < ANCHORS - 1; s++) {
+        const float* a = anchors[s];
+        const float* b = anchors[s + 1];
+        for (int i = 0; i < per; i++) {
+            const float u = (i + 0.5f) / per;
+            render_particle_t* p = &out[n];
+            p->pos[0] = mixf(a[0], b[0], u);
+            p->pos[1] = mixf(a[1], b[1], u) - 0.45f * 4.0f * u * (1.0f - u);
+            p->pos[2] = mixf(a[2], b[2], u);
+            p->size   = 0.07f;
+            // the colours walk along the line on every beat; in the drop
+            // every other bulb flashes with the kick
+            const float* c = palette[(n + beat) % 6];
+            p->colour      = rgbf(c[0], c[1], c[2]);
+            float k        = 0.55f + 0.45f * kick;
+            if (drop && ((n + beat) & 1)) k = 0.25f + 0.75f * kick;
+            p->strength = (uint8_t)(clampf(on * k, 0, 1) * 255);
+            n++;
+        }
+    }
+    return n;
+}
+
+// Fireworks: a burst at the drop, then one each bar, then a finale
+typedef struct {
+    float t, x, y, z;
+    int   colour;
+} burst_t;
+
+static const burst_t bursts[] = {
+    {37.45f, -6, 8.5f, 18, 0},  {37.6f, -1, 10.0f, 20, 1},  {37.8f, -10, 7.5f, 16, 2},  {39.4f, -3, 9.0f, 17, 3},
+    {41.3f, -8, 9.5f, 19, 4},   {43.1f, 1, 8.0f, 18, 5},   {45.0f, -5, 9.5f, 20, 0},   {46.9f, -11, 8.5f, 17, 1},
+    {48.75f, -2, 9.5f, 18, 2},  {50.6f, -7, 8.0f, 19, 3},  {52.5f, -4, 9.5f, 18, 4},   {52.7f, 0, 8.5f, 17, 1},
+    {53.4f, -9, 10.0f, 19, 0}, {54.4f, -2, 7.5f, 16, 2},  {55.3f, 2, 9.5f, 20, 5},    {56.25f, -6, 9.0f, 18, 3},
+    {56.6f, -1, 10.5f, 19, 4},   {57.2f, -10, 8.5f, 17, 0},  {58.1f, -4, 9.5f, 18, 1},
+};
+#define BURSTS   ((int)(sizeof(bursts) / sizeof(bursts[0])))
+#define PER_BURST 60
+#define CLIMB    0.7f  // seconds from the ground to the burst
+#define FADE     1.8f
+
+static float fw_flash[3];  // light the sky's bursts throw on the camp
+
+static int fireworks(render_particle_t* out, float t) {
+    int n = 0;
+    fw_flash[0] = fw_flash[1] = fw_flash[2] = 0.0f;
+    for (int b = 0; b < BURSTS && n < SPARKS; b++) {
+        const burst_t* f   = &bursts[b];
+        const float    age = t - f->t;
+        const float*   c   = palette[f->colour];
+        if (age < -CLIMB || age > FADE) continue;
+        if (age < 0.0f) {  // the rocket climbs with a short trail
+            const float u = 1.0f + age / CLIMB;
+            for (int i = 0; i < 4 && n < SPARKS; i++) {
+                const float v = fmaxf(0.0f, u - i * 0.04f);
+                render_particle_t* p = &out[n++];
+                p->pos[0]   = f->x + 0.3f * sinf(v * 9 + b);
+                p->pos[1]   = f->y * v * (2.0f - v);
+                p->pos[2]   = f->z;
+                p->size     = 0.22f - i * 0.04f;
+                p->colour   = rgbf(1.0f, 0.8f, 0.5f);
+                p->strength = (uint8_t)(220 - i * 50);
+            }
+            continue;
+        }
+        // the burst: sparks on a sphere, slowed by the air, falling
+        const float spread = 6.5f * (1.0f - expf(-age * 2.6f));
+        const float fall   = 1.6f * age * age;
+        const float fade   = 1.0f - age / FADE;
+        const float flick  = 0.75f + 0.25f * sinf(age * 40.0f + b);
+        for (int i = 0; i < PER_BURST && n < SPARKS; i++) {
+            const float z  = 2.0f * frand(i, 70 + b) - 1.0f;
+            const float a  = 2 * PI * frand(i, 90 + b);
+            const float r  = sqrtf(1.0f - z * z);
+            render_particle_t* p = &out[n++];
+            p->pos[0]   = f->x + cosf(a) * r * spread;
+            p->pos[1]   = f->y + z * spread - fall;
+            p->pos[2]   = f->z + sinf(a) * r * spread;
+            p->size     = 0.30f * (0.6f + 0.4f * fade);
+            // white hot at first, then the burst's colour
+            const float w = expf(-age * 6.0f);
+            p->colour   = rgbf(mixf(c[0], 1.0f, w), mixf(c[1], 1.0f, w), mixf(c[2], 1.0f, w));
+            p->strength = (uint8_t)(clampf(fade * flick * (i & 1 ? 1.0f : 0.7f), 0, 1) * 255);
+        }
+        const float glow = expf(-age * 3.0f) * 0.45f;
+        for (int k = 0; k < 3; k++) fw_flash[k] += c[k] * glow;
     }
     return n;
 }
@@ -439,15 +569,26 @@ void demo_overlay(ov_frame_t* f, uint32_t t_ms) {
         overlay_add(f, logo, (OV_W - w) / 2, 50 + (int)(logo->h * 0.75f - h) / 2, w, h, alpha, c < 0.0f);
     }
 
+    // deFEEST again at the end, bouncing on the kick under the fireworks
+    const float kick = kick_pulse(t);
+    if (logo != NULL && t > 52.0f && t < 58.8f) {
+        const float in   = smooth(52.0f, 53.0f, t) * (1.0f - smooth(58.0f, 58.8f, t));
+        const float size = 0.5f * (0.85f + 0.15f * in) * (1.0f + 0.06f * kick);
+        const int   w = (int)(logo->w * size), h = (int)(logo->h * size);
+        overlay_add(f, logo, (OV_W - w) / 2, 330 - h / 2, w, h, (int)(255 * in), false);
+    }
+
     for (unsigned i = 0; i < CUES; i++) {
         const cue_t*      c   = &cues[i];
         const ov_image_t* img = cue_img[i];
         if (img == NULL || t < c->start || t > c->end) continue;
         const float in  = smooth(c->start, c->start + 0.8f, t);
         const float out = 1.0f - smooth(c->end - 0.8f, c->end, t);
-        // slide in from above while it fades in
-        const int y = c->y - (int)((1.0f - in) * 40);
-        overlay_add(f, img, (OV_W - img->w) / 2, y, img->w, img->h, (int)(255 * in * out), false);
+        // slide in from above while it fades in, then bounce on the kick
+        const float s = 1.0f + 0.05f * kick;
+        const int   w = (int)(img->w * s), h = (int)(img->h * s);
+        const int   y = c->y - (int)((1.0f - in) * 40) - (h - img->h) / 2;
+        overlay_add(f, img, (OV_W - w) / 2, y, w, h, (int)(255 * in * out), false);
     }
 }
 
@@ -484,13 +625,17 @@ void demo_render(uint16_t* fb, uint32_t t_ms) {
     stages.sky  = (uint32_t)(t1 - t0);
 
     // Light: a low warm sun, then a cool night; the fire lights at 10 s
-    const float    fire    = smooth(9.0f, 12.0f, t);
+    const float    fire    = smooth(9.0f, 12.0f, t) * (1.0f + 0.25f * kick_pulse(t));
+    int            nparts  = fire_particles(t, fire);
+    nparts += festoon(parts + nparts, t);
+    nparts += fireworks(parts + nparts, t);
     const float    flicker = 1.0f + 0.12f * sinf(t * 13.0f) + 0.08f * sinf(t * 7.3f + 1.0f) + 0.05f * sinf(t * 23.0f);
     const float    sunk    = clampf(1.0f - night * 1.3f, 0, 1);
     render_light_t light   = {
         {sun[0], fmaxf(sun[1], 0.25f), sun[2]},
         {1.10f * sunk, 0.70f * sunk, 0.45f * sunk},
-        {mixf(0.55f, 0.13f, night), mixf(0.42f, 0.15f, night), mixf(0.45f, 0.28f, night)},
+        {mixf(0.55f, 0.13f, night) + fw_flash[0], mixf(0.42f, 0.15f, night) + fw_flash[1],
+         mixf(0.45f, 0.28f, night) + fw_flash[2]},
         {0, 0.4f, 0},
         {1.8f * fire * flicker, 1.0f * fire * flicker, 0.4f * fire * flicker},
         7.0f,
@@ -554,7 +699,7 @@ void demo_render(uint16_t* fb, uint32_t t_ms) {
     }
 
     t0 = now();
-    render_set_particles(parts, fire_particles(t, fire));
+    render_set_particles(parts, nparts);
     render_frame(fb, objs, nobj, &light);
     t1               = now();
     stages.scene     = (uint32_t)(t1 - t0);
