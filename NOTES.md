@@ -204,6 +204,11 @@ then `./desktop/ponycamp` (keys 1-9 copies) or `--bench 600`, or
 
 ## Lessons for the skill
 
+- A probe or bench run that renders without presenting leaves the panel
+  black for its whole length; the human watching took it for a crash.
+  Present every few frames, outside the timing. Source: main/main.c
+  probe() (1624f71). Badge: yes. Belongs: tanmatsu references/unattended.md.
+
 - small3dlib (c986e9b) with S3L_NEAR_CROSS_STRATEGY 2 or 3 splits a
   triangle that the near plane cuts into two, but S3L_drawScene tests only
   the first part against the screen and drops the second with it
