@@ -4,7 +4,7 @@
 // Desktop build of the demo: the same C code as on the badge, in an SDL2
 // window at twice the size (the badge's PPA scales the same way).
 //
-//   ponycamp [blob] [--copies N] [--shot out.ppm --at MS] [--bench FRAMES]
+//   ponycamp [blob] [--copies N] [--shot out.ppm --at MS] [--bench FRAMES] [--mesh N]
 //
 // Keys: 1-9 copies, Esc quits. --shot renders one frame at MS and writes it
 // as a PPM, without a window. --bench renders FRAMES frames at 1, 2 and 4
@@ -52,11 +52,14 @@ int main(int argc, char** argv) {
     uint32_t    at        = 0;
     int         copies    = 1;
     int         bench     = 0;
+    int         mesh      = 0;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--copies") == 0 && i + 1 < argc) {
             copies = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--shot") == 0 && i + 1 < argc) {
             shot = argv[++i];
+        } else if (strcmp(argv[i], "--mesh") == 0 && i + 1 < argc) {
+            mesh = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--bench") == 0 && i + 1 < argc) {
             bench = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--at") == 0 && i + 1 < argc) {
@@ -83,6 +86,7 @@ int main(int argc, char** argv) {
                (unsigned)m->triangle_count, m->size[0], m->size[1], m->size[2]);
     }
     demo_init(&scene);
+    demo_set_mesh(mesh);
     demo_set_copies(copies);
 
     static uint16_t fb[DEMO_W * DEMO_H];

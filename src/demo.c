@@ -34,6 +34,7 @@ static S3L_Model3D         models[DEMO_MAX_COPIES];
 static const demo_mesh_t*  model_mesh[DEMO_MAX_COPIES];
 static S3L_Scene           s3l_scene;
 static int                 copies = 1;
+static int                 mesh_index;
 
 static uint16_t* fb;
 static uint32_t  pixels;
@@ -74,10 +75,18 @@ void demo_init(const demo_scene_t* s) {
     // Every mesh has a square power-of-two texture of the same size (128):
     // the converter writes it so.
     const demo_mesh_t* m = &scene->meshes[0];
+    mesh_index           = 0;
     tex_shift_u          = 9 - log2u(m->tex_w);
     tex_mask_u           = m->tex_w - 1;
     tex_mask_v           = m->tex_h - 1;
     demo_set_copies(1);
+}
+
+void demo_set_mesh(int index) {
+    if (index >= 0 && index < (int)scene->mesh_count) {
+        mesh_index = index;
+        demo_set_copies(copies);
+    }
 }
 
 int demo_copies(void) {
@@ -88,7 +97,7 @@ void demo_set_copies(int n) {
     if (n < 1) n = 1;
     if (n > DEMO_MAX_COPIES) n = DEMO_MAX_COPIES;
     copies               = n;
-    const demo_mesh_t* m = &scene->meshes[0];
+    const demo_mesh_t* m = &scene->meshes[mesh_index];
     for (int i = 0; i < n; i++) {
         S3L_model3DInit(m->vertices, m->vertex_count, m->triangles, m->triangle_count, &models[i]);
         model_mesh[i]                   = m;
@@ -116,7 +125,7 @@ void demo_render(uint16_t* out, uint32_t t_ms) {
     // Copies on a grid (1, 2x1, 2x2, 3x3, 4x4), each spinning at its own
     // phase. The camera fits the grid to the screen, so more copies are
     // smaller: the triangle count grows with the copies, the pixel count less.
-    const demo_mesh_t* m    = &scene->meshes[0];
+    const demo_mesh_t* m    = &scene->meshes[mesh_index];
     const S3L_Unit     span = m->size[0] > m->size[2] ? m->size[0] : m->size[2];  // turning
     const int          cols = copies <= 1 ? 1 : copies <= 4 ? 2 : copies <= 9 ? 3 : 4;
     const int          rows = (copies + cols - 1) / cols;

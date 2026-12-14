@@ -43,8 +43,9 @@ typedef struct {
 int         demo_scene_load(demo_scene_t* scene, uint8_t* blob, size_t size);
 const char* demo_error(void);
 
-// The milestone bench: `copies` copies of mesh 0, spinning.
+// The milestone bench: `copies` copies of one mesh (0 at the start), spinning.
 void     demo_init(const demo_scene_t* scene);
+void     demo_set_mesh(int index);
 void     demo_set_copies(int copies);
 int      demo_copies(void);
 void     demo_render(uint16_t* fb, uint32_t t_ms);  // fb: DEMO_W x DEMO_H RGB565

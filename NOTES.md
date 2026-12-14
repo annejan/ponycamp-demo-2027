@@ -101,6 +101,13 @@ picture with badge_look (exposure 140 in a dark room).
 |---|---|---|---|
 | 1 | 37c8609 | peacock bench: 1000 triangles, 1216 vertices, 128x128 texture; 1, 2, 4 copies on a grid | desktop: 0.27 / 0.41 / 0.85 ms a frame (`--bench 600`); badge: waiting for the badge |
 
+All six camp models in one blob (`data/camp.bin`, 372 KB, 2026-12-14):
+pauw 1000, geit 1200, paard 1200, caravan 1500, cavia 800 triangles
+read well on the desktop (`--mesh 0..5`). Open: bitterbal (519
+triangles) has no texture and comes out white: the converter should take
+the material's base colour. A few sky-coloured specks on the goat and
+the guinea pig: decimation holes or thin parts culled from behind.
+
 Make the data: `blender -b --factory-startup --python tools/glb2blob.py --
 data/pauw.bin <martin>/assets/pauw.glb:1000`. Desktop: `make -C desktop`,
 then `./desktop/ponycamp` (keys 1-9 copies) or `--bench 600`, or
