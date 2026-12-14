@@ -439,7 +439,7 @@ static const key_t views[VIEWS] = {
 
 // The talk: lines the show says in order, one or two per section
 enum { T_PONYCAMP, T_2027, T_RIDES, T_COUNTRY, T_WESTERN, T_DATES, T_AUGUST, T_PONIES, T_STARS, T_SADDLE,
-       T_ZONDER, T_KUT, T_MET, T_ALTIJD, T_UPLOAD, T_DONE, T_FINAL, T_FINAL2, T_PRODUCTION, TEXTS };
+       T_ZONDER, T_KUT, T_MET, T_ALTIJD, T_STOKE, T_FINAL, T_FINAL2, T_PRODUCTION, TEXTS };
 #define GOLD  0xFFD200
 #define CREAM 0xFFF4B0
 static const struct {
@@ -461,8 +461,7 @@ static const struct {
     {&font_big_hi, "...is het kut", CREAM},
     {&font_big_hi, "Met deFEEST!", GOLD},
     {&font_small_hi, "Altijd feest!", GOLD},
-    {&font_small_hi, "Uploading PonyCamp 2027", CREAM},
-    {&font_small_hi, "Upload complete!", GOLD},
+    {&font_small_hi, "Stoke the fire!", GOLD},
     {&font_big_hi, "PonyCamp 2027", GOLD},
     {&font_small_hi, "12 - 15 August", CREAM},
     {&font_small_hi, "a deFEEST production", CREAM},
@@ -505,7 +504,7 @@ static struct {
     float sun1, night0, night1;
     float away0;           // the camp flies away (the break)
     float back0, back1;    // ... and comes back down (the build)
-    float upload0, upload1;
+    float stoke0, stoke1;
     float met;             // the drop after the break
     float finale0, finale1;  // the outro: title, logo, credits, greetings
 } tl;
@@ -520,7 +519,7 @@ static void key(float t, int view) {
 static void timeline_build(void) {
     const float L = song.length_s, bar = song.bar_s;
     memset(&tl, 0, sizeof(tl));
-    tl.away0 = tl.back0 = tl.back1 = tl.upload0 = tl.upload1 = tl.met = -1;
+    tl.away0 = tl.back0 = tl.back1 = tl.stoke0 = tl.stoke1 = tl.met = -1;
     nkeys = ncues = nbursts = 0;
 
     int brk = -1, drop = -1, build = -1, first = song.count > 1 ? 1 : 0;
@@ -553,8 +552,8 @@ static void timeline_build(void) {
         tl.back0 = b ? b->start : song.sec[brk].end - 2 * bar;
         tl.back1 = b ? b->end - bar : song.sec[brk].end;
         if (b) {
-            tl.upload0 = b->start + 0.5f;
-            tl.upload1 = b->end;
+            tl.stoke0 = b->start + 0.5f * (b->end - b->start);  // once the camp is back
+            tl.stoke1 = b->end;
         }
         if (brk + 1 < song.count) tl.met = (b && brk + 2 < song.count) ? song.sec[brk + 2].start : song.sec[brk + 1].start;
     }
@@ -600,11 +599,10 @@ static void timeline_build(void) {
                 }
                 break;
             case SEC_BUILD:
-                if (i == build) cue(T_UPLOAD, tl.upload0, tl.upload1, 330);
+                if (i == build) cue(T_STOKE, tl.stoke0, tl.stoke1 - 0.3f, 330);
                 break;
             case SEC_DROP:
                 if (a == tl.met) {
-                    if (build >= 0) cue(T_DONE, a, a + 2.5f, 330);
                     cue(T_MET, a + 0.3f, a + 7.0f, 60);
                     cue(T_ALTIJD, a + 1.3f, a + 7.0f, 150);
                 } else if (said < (int)(sizeof(talk) / sizeof(talk[0]))) {
@@ -645,7 +643,7 @@ static void timeline_build(void) {
         switch (x->kind) {
             case SEC_INTRO: key(x->start, V_SUNSET); break;
             case SEC_BREAK: key(x->start, V_FIRE_LOW), key((x->start + x->end) * 0.5f, V_WIDE); break;
-            case SEC_BUILD: key(x->start, V_CRANE); break;
+            case SEC_BUILD: key(x->start, V_CRANE), key(x->start + 0.55f * (x->end - x->start), V_FIRE); break;
             case SEC_DROP: key(x->start, V_SKY), key((x->start + x->end) * 0.5f, V_SKY2); break;
             case SEC_OUTRO: key(x->start, V_WIDE); break;
             default:
@@ -836,7 +834,6 @@ static int fireworks(render_particle_t* out, float t) {
 
 static ov_image_t*       text_img[TEXTS];
 static const ov_image_t* logo;
-static ov_image_t*       bar_img;  // one solid pixel row, scaled by the PPA
 
 // The greetings: a sine scroller along the bottom in the outro. Its long
 // strip is drawn once; each frame copies an 800 pixel window into one of
@@ -859,9 +856,6 @@ void demo_set_logo(const void* img) {
 static void overlay_init(void) {
     for (int i = 0; i < TEXTS; i++) {
         if (text_img[i] == NULL) text_img[i] = overlay_text(texts[i].font, texts[i].text, texts[i].colour, texts[i].font == &font_big_hi ? 5 : 3);
-    }
-    if (bar_img == NULL && (bar_img = overlay_image_alloc(64, 4)) != NULL) {  // the PPA scales at most 16x
-        for (int i = 0; i < 64 * 4; i++) bar_img->argb[i] = 0xFF000000u | GOLD;
     }
     if (scroll_strip == NULL) scroll_strip = overlay_text(&font_small_hi, greetings, 0xFFE060, 3);
     for (int i = 0; i < 2 && scroll_strip != NULL; i++) {
@@ -920,14 +914,6 @@ void demo_overlay(ov_frame_t* f, uint32_t t_ms) {
         }
         const ov_image_t* sc = scroller(t - tl.finale0);
         if (sc != NULL) overlay_add(f, sc, 0, OV_H - sc->h - 6, sc->w, sc->h, (int)(255 * in), false);
-    }
-
-    // The upload: a gold bar that fills with the build
-    if (bar_img != NULL && tl.upload0 >= 0 && t > tl.upload0 && t < tl.upload1 + 2.5f) {
-        const float fill = clampf((t - tl.upload0) / (tl.upload1 - tl.upload0), 0, 1);
-        const float in   = smooth(tl.upload0, tl.upload0 + 0.5f, t) * (1.0f - smooth(tl.upload1 + 1.5f, tl.upload1 + 2.5f, t));
-        const int   w    = 64 + (int)(fill * 536);
-        overlay_add(f, bar_img, 100, 390, w, 16, (int)(255 * in), false);
     }
 
     for (int i = 0; i < ncues; i++) {
@@ -992,7 +978,11 @@ void demo_render(uint16_t* fb, uint32_t t_ms) {
     // Light: a low warm sun, then a cool night; the fire burns while the
     // camp stands, and jumps on the kick
     const float    standing = camp_standing(t);
-    const float    fire    = standing * (1.0f + 0.25f * kick);
+    // the build stokes the fire: it grows up to three times as tall by the drop
+    const float stoke = tl.stoke0 >= 0 && t > tl.stoke0 - 0.5f && t < tl.stoke1 + 0.5f
+                            ? smooth(tl.stoke0, tl.stoke1, t) * (1.0f - smooth(tl.stoke1, tl.stoke1 + 0.5f, t))
+                            : 0.0f;
+    const float    fire    = standing * (1.0f + 0.25f * kick) * (1.0f + 2.0f * stoke);
     int            nparts  = fire_particles(t, fire);
     nparts += festoon(parts + nparts, t);
     nparts += fireworks(parts + nparts, t);
@@ -1006,7 +996,7 @@ void demo_render(uint16_t* fb, uint32_t t_ms) {
         {mixf(0.55f, 0.13f, night) + fw_flash[0] + strobe, mixf(0.42f, 0.15f, night) + fw_flash[1] + strobe,
          mixf(0.45f, 0.28f, night) + fw_flash[2] + strobe},
         {0, 0.4f, 0},
-        {1.8f * fire * flicker, 1.0f * fire * flicker, 0.4f * fire * flicker},
+        {1.8f * fminf(fire, 1.8f) * flicker, 1.0f * fminf(fire, 1.8f) * flicker, 0.4f * fminf(fire, 1.8f) * flicker},
         7.0f,
         {mixf(0.85f, 0.08f, night), mixf(0.50f, 0.07f, night), mixf(0.38f, 0.16f, night)},
         10.0f,
