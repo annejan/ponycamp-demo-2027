@@ -4,6 +4,7 @@ idf_component_register(
 	SRCS
 		"main.c"
 		"../src/r3d.c"
+		"../src/song.c"
 		"../src/scene.c"
 		"../src/bench.c"
 		"../src/proc.c"

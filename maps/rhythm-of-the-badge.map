@@ -1,0 +1,15 @@
+# The Rhythm Of The Badge (sunA, ~/Projects/music/code/rhythm_of_the_badge.py)
+bpm 134
+length 216.925
+0   intro
+16  riff
+24  verse
+32  chorus
+40  riff
+48  rap
+56  chorus
+64  break
+72  build half
+80  drop
+96  riff
+104 outro

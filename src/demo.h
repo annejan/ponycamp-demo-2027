@@ -61,6 +61,9 @@ const demo_mesh_t* demo_find_mesh(const demo_scene_t* scene, const char* name);
 int      demo_init(demo_scene_t* scene);
 void     demo_render(uint16_t* fb, uint32_t t_ms);  // fb: DEMO_W x DEMO_H RGB565
 uint32_t demo_length_ms(void);
+// The song the show follows (src/song.h: the music.map format). Returns 0,
+// or -1 with a message, the built-in party track's map then in use.
+int demo_set_song(const char* map, char* error, int error_size);
 // The overlay of the frame at t_ms, at OV_W x OV_H (src/overlay.h)
 struct ov_frame_s;
 void demo_overlay(struct ov_frame_s* f, uint32_t t_ms);

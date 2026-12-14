@@ -138,6 +138,20 @@ int main(int argc, char** argv) {
             fclose(f);
             demo_set_logo(overlay_image_load(buf, (uint32_t)n));
         }
+        // The song map next to music.wav: data/music.map
+        snprintf(path, sizeof(path), "%.*smusic.map", slash ? (int)(slash - blob_path + 1) : 0, blob_path);
+        size_t   map_size = 0;
+        uint8_t* map      = read_file(path, &map_size);
+        if (map != NULL) {
+            char* text = malloc(map_size + 1);
+            memcpy(text, map, map_size);
+            text[map_size] = 0;
+            char error[96];
+            if (demo_set_song(text, error, sizeof(error)) != 0) fprintf(stderr, "%s: %s\n", path, error);
+            free(text);
+            free(map);
+        }
+        printf("Show: %.1f s\n", demo_length_ms() / 1000.0);
     }
     for (uint32_t i = 0; i < scene.mesh_count; i++) {
         const demo_mesh_t* m = &scene.meshes[i];

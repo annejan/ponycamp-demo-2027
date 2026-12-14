@@ -230,6 +230,30 @@ The SD card takes any length: 3:30 of IMA ADPCM is about 2.3 MB.
 4. A new PonyCamp track with the human's engine (code/engine.py, numpy,
    CPU) or ACE-Step (acestep.cpp, needs the GPU: not while Qwen has it).
 
+### The full-song show (2026-12-15)
+
+The human chose "Full song, longer show", and: "you can plan for the
+future ponycamp anthem", "it needs a lot more", "luckily we had some
+ideas in Martin". So the show follows a song map (src/song.c, music.map
+next to music.wav: bpm, length, the bar of each section) and lays itself
+out over the sections; the anthem, when it exists, brings only its map.
+The Rhythm Of The Badge (the human's sunA track, 134 bpm, 3:37) stands in.
+
+The arc, after Martin's camping SHOWBOOK (our own code, his ideas):
+1. intro: sunset over the mesas, the title.
+2. the camp pitches in, prop by prop on the beat (the first riff/verse);
+   the deFEEST logo flips in.
+3. choruses: the party: festoon lights, bitterballen swarm, camera cuts on
+   the bar, the text bounces on the kick.
+4. break: "zonder deFEEST ..." the camp flies away into the night, the
+   fire goes out, one pony stays under the stars.
+5. build: the camp comes back down while "Uploading PonyCamp 2027" fills.
+6. drop: "met deFEEST": fireworks, flashes on the beat, bitterballen rain.
+7. outro: greetings scroller (Martin's greetings.txt), credits, deFEEST.
+
+Open for the human: the anthem itself (when the GPU is free); the credits
+names (Martin's showbook has ANUS | KLOOT | CINDER).
+
 ## Lessons for the skill
 
 - A probe or bench run that renders without presenting leaves the panel

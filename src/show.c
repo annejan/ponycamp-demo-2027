@@ -12,17 +12,17 @@
 #include "overlay.h"
 #include "proc.h"
 #include "render.h"
+#include "song.h"
 #include "text.h"
 
 #define PI     3.14159265f
-#define LENGTH 60000u  // ms, then it loops
 
 static const demo_scene_t* scene;
 static render_obj_t        objs[RENDER_MAX_OBJECTS];
 static int                 nobj;
 
 static const demo_mesh_t *m_ground, *m_mesa[3], *m_tent[3], *m_tipi, *m_poles, *m_log, *m_stone, *m_coals,
-    *m_cactus, *m_corral, *m_hay, *m_tumble, *m_sign, *m_pony, *m_caravan;
+    *m_cactus, *m_corral, *m_hay, *m_tumble, *m_sign, *m_pony, *m_caravan, *m_bitter, *m_goat, *m_cavia;
 
 static uint64_t (*clock_us)(void);
 static demo_stages_t stages;
@@ -40,8 +40,28 @@ static uint64_t now(void) {
     return clock_us ? clock_us() : 0;
 }
 
+static song_t song;
+static int    song_ready;
+static void   timeline_build(void);
+
+static void song_ensure(void) {
+    if (!song_ready) {
+        song_default(&song);
+        timeline_build();
+        song_ready = 1;
+    }
+}
+
+int demo_set_song(const char* map, char* error, int error_size) {
+    const int r = song_parse(&song, map, error, error_size);
+    timeline_build();
+    song_ready = 1;
+    return r;
+}
+
 uint32_t demo_length_ms(void) {
-    return LENGTH;
+    song_ensure();
+    return (uint32_t)(song.length_s * 1000.0f);
 }
 
 static float clampf(float v, float lo, float hi) {
@@ -115,6 +135,9 @@ int demo_init(demo_scene_t* s) {
     m_sign     = demo_find_mesh(s, "sign");
     m_pony     = demo_find_mesh(s, "paard");
     m_caravan  = demo_find_mesh(s, "caravan");
+    m_bitter   = demo_find_mesh(s, "bitterbal");
+    m_goat     = demo_find_mesh(s, "geit");
+    m_cavia    = demo_find_mesh(s, "cavia");
     return 0;
 }
 
@@ -125,18 +148,9 @@ typedef struct {
     float pos[3], at[3];
 } key_t;
 
-static const key_t keys[] = {
-    {0, {0, 1.4f, -14}, {0, 2.6f, 20}},      // the sunset over the mesas
-    {8, {-1.5f, 1.6f, -9}, {0, 1.2f, 3}},    // the camp
-    {16, {-7.5f, 1.8f, -5.5f}, {-4, 0.9f, 2.5f}},  // caravan and tents
-    {24, {-3, 2.0f, -3.5f}, {0, 0.4f, 0}},   // the fire
-    {32, {2.5f, 1.3f, -3.5f}, {5.5f, 0.7f, 1.5f}},  // the ponies
-    {40, {9.5f, 2.6f, -3}, {4, 0.8f, 2}},
-    {48, {4, 3.2f, -9}, {0, 1, 2}},
-    {56, {0, 1.6f, -12}, {0, 1.8f, 6}},
-    {60, {0, 1.4f, -14}, {0, 2.6f, 20}},
-};
-#define NKEYS ((int)(sizeof(keys) / sizeof(keys[0])))
+#define MAX_KEYS 64
+static key_t keys[MAX_KEYS];
+static int   nkeys;
 
 static float catmull(float p0, float p1, float p2, float p3, float t) {
     return 0.5f * ((2 * p1) + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t +
@@ -145,9 +159,9 @@ static float catmull(float p0, float p1, float p2, float p3, float t) {
 
 static void camera_at(float t, float pos[3], float at[3]) {
     int k = 0;
-    while (k < NKEYS - 2 && t >= keys[k + 1].t) k++;
+    while (k < nkeys - 2 && t >= keys[k + 1].t) k++;
     const float u  = clampf((t - keys[k].t) / (keys[k + 1].t - keys[k].t), 0, 1);
-    const int   k0 = k > 0 ? k - 1 : k, k3 = k + 2 < NKEYS ? k + 2 : k + 1;
+    const int   k0 = k > 0 ? k - 1 : k, k3 = k + 2 < nkeys ? k + 2 : k + 1;
     for (int i = 0; i < 3; i++) {
         pos[i] = catmull(keys[k0].pos[i], keys[k].pos[i], keys[k + 1].pos[i], keys[k3].pos[i], u);
         at[i]  = catmull(keys[k0].at[i], keys[k].at[i], keys[k + 1].at[i], keys[k3].at[i], u);
@@ -381,19 +395,317 @@ static int fire_particles(float t, float strength) {
 }
 
 // ---------------------------------------------------------------- party
-// The music (tools/make_party.py) is 128 beats a minute: 32 bars of 1.875 s.
-// The kick plays from 7.5 to 30 s and from the drop at 37.5 s to the end.
-
-#define BPM 128.0f
+// The beat comes from the song map (src/song.c); the whole show is laid out
+// over its sections by timeline_build().
 
 static float kick_pulse(float t) {
-    if (!((t >= 7.5f && t < 30.0f) || t >= 37.5f)) return 0.0f;
-    const float b = t * (BPM / 60.0f);
-    return expf(-(b - floorf(b)) * 5.0f);
+    return song_kick(&song, t);
 }
 
-static float beat_count(float t) {
-    return floorf(t * (BPM / 60.0f));
+static int beat_count(float t) {
+    return song_beat(&song, t);
+}
+
+// ---------------------------------------------------------------- timeline
+
+// Where the camera looks from, by name
+enum { V_SUNSET, V_CAMP, V_CARAVAN, V_FIRE, V_PONIES, V_CORRAL, V_HIGH, V_WIDE, V_CRANE, V_FIRE_LOW, V_SKY,
+       V_SKY2, VIEWS };
+static const key_t views[VIEWS] = {
+    {0, {0, 1.4f, -14}, {0, 2.6f, 20}},           // the sunset over the mesas
+    {0, {-1.5f, 1.6f, -9}, {0, 1.2f, 3}},         // the camp
+    {0, {-7.5f, 1.8f, -5.5f}, {-4, 0.9f, 2.5f}},  // caravan and tents
+    {0, {-3, 2.0f, -3.5f}, {0, 0.4f, 0}},         // the fire
+    {0, {2.5f, 1.3f, -3.5f}, {5.5f, 0.7f, 1.5f}}, // the ponies
+    {0, {9.5f, 2.6f, -3}, {4, 0.8f, 2}},          // over the corral
+    {0, {4, 3.2f, -9}, {0, 1, 2}},                // high, from the front
+    {0, {0, 1.6f, -12}, {0, 1.8f, 6}},            // wide
+    {0, {0.5f, 8.5f, -7}, {0, 0, 2}},             // the crane, looking down
+    {0, {1.0f, 0.8f, -2.3f}, {-1.2f, 1.1f, 1.6f}},// low by the fire
+    {0, {-3, 1.2f, -7}, {-4, 4.5f, 16}},          // up at the sky over the camp
+    {0, {5, 1.8f, -8}, {-4, 4.0f, 16}},           // the sky, from the right
+};
+
+// The talk: lines the show says in order, one or two per section
+enum { T_PONYCAMP, T_2027, T_RIDES, T_COUNTRY, T_WESTERN, T_DATES, T_AUGUST, T_PONIES, T_STARS, T_SADDLE,
+       T_ZONDER, T_KUT, T_MET, T_ALTIJD, T_UPLOAD, T_DONE, T_FINAL, T_FINAL2, T_PRODUCTION, TEXTS };
+#define GOLD  0xFFD200
+#define CREAM 0xFFF4B0
+static const struct {
+    const text_font_t* font;
+    const char*        text;
+    uint32_t           colour;
+} texts[TEXTS] = {
+    {&font_big_hi, "PonyCamp", GOLD},
+    {&font_big_hi, "2027", CREAM},
+    {&font_small_hi, "rides again", CREAM},
+    {&font_big_hi, "Country", GOLD},
+    {&font_big_hi, "& Western", GOLD},
+    {&font_big_hi, "12 - 15", CREAM},
+    {&font_big_hi, "August 2027", GOLD},
+    {&font_small_hi, "Ponies - tents - campfire", CREAM},
+    {&font_small_hi, "Camp under the stars", CREAM},
+    {&font_small_hi, "Saddle up, partner!", GOLD},
+    {&font_big_hi, "Zonder deFEEST...", CREAM},
+    {&font_big_hi, "...is het kut", CREAM},
+    {&font_big_hi, "Met deFEEST!", GOLD},
+    {&font_small_hi, "Altijd feest!", GOLD},
+    {&font_small_hi, "Uploading PonyCamp 2027", CREAM},
+    {&font_small_hi, "Upload complete!", GOLD},
+    {&font_big_hi, "PonyCamp 2027", GOLD},
+    {&font_small_hi, "12 - 15 August", CREAM},
+    {&font_small_hi, "a deFEEST production", CREAM},
+};
+
+typedef struct {
+    float start, end;  // seconds
+    int   text, y;     // y: top, in overlay pixels
+} cue_t;
+#define MAX_CUES 40
+static cue_t cues[MAX_CUES];
+static int   ncues;
+
+static void cue(int text, float start, float end, int y) {
+    if (ncues < MAX_CUES && end > start + 0.5f) cues[ncues++] = (cue_t){start, end, text, y};
+}
+
+// Fireworks
+typedef struct {
+    float t, x, y, z;
+    int   colour;
+} burst_t;
+#define MAX_BURSTS 128
+static burst_t bursts[MAX_BURSTS];
+static int     nbursts;
+
+static float frand(uint32_t i, uint32_t salt);
+
+static void burst(float t) {
+    if (nbursts >= MAX_BURSTS) return;
+    const int i       = nbursts;
+    bursts[nbursts++] = (burst_t){t, -11 + 13 * frand(i, 301), 7.5f + 3 * frand(i, 302), 16 + 4 * frand(i, 303), i % 6};
+}
+
+// The arc, in seconds of the song; < 0: not in this song
+static struct {
+    float title0, title1;  // the intro's title
+    float pitch0, pitch1;  // the camp pitches in, prop by prop on the beat
+    float coin;            // the deFEEST logo flips in
+    float sun1, night0, night1;
+    float away0;           // the camp flies away (the break)
+    float back0, back1;    // ... and comes back down (the build)
+    float upload0, upload1;
+    float met;             // the drop after the break
+    float finale0, finale1;  // the outro: title, logo, credits, greetings
+} tl;
+
+static void key(float t, int view) {
+    if (nkeys >= MAX_KEYS) return;
+    keys[nkeys]   = views[view];
+    keys[nkeys].t = t;
+    nkeys++;
+}
+
+static void timeline_build(void) {
+    const float L = song.length_s, bar = song.bar_s;
+    memset(&tl, 0, sizeof(tl));
+    tl.away0 = tl.back0 = tl.back1 = tl.upload0 = tl.upload1 = tl.met = -1;
+    nkeys = ncues = nbursts = 0;
+
+    int brk = -1, drop = -1, first = song.count > 1 ? 1 : 0;
+    for (int i = 0; i < song.count; i++) {
+        if (song.sec[i].kind == SEC_BREAK && brk < 0) brk = i;
+        if (song.sec[i].kind == SEC_DROP && (drop < 0 || (brk >= 0 && drop < brk && i > brk))) drop = i;
+    }
+    const song_section_t* s0 = &song.sec[0];
+    const song_section_t* s1 = &song.sec[first];
+
+    // The intro's title, then the camp pitches in over the next section
+    tl.title0 = s0->start + fminf(2.0f, (s0->end - s0->start) * 0.15f);
+    tl.title1 = fminf(s0->end - 0.5f, tl.title0 + 14.0f);
+    tl.pitch0 = s1->start - 1.5f * bar;
+    tl.pitch1 = s1->end;
+    tl.coin   = s1->start + 1.0f;
+
+    // Sunset to night, done before the break (or at 57% of the song)
+    tl.night1 = 0.57f * L;
+    if (brk >= 0 && song.sec[brk].start < tl.night1) tl.night1 = song.sec[brk].start;
+    tl.night0 = 0.35f * tl.night1;
+    tl.sun1   = 0.88f * tl.night1;
+
+    // Zonder deFEEST: the camp flies away; it comes back in the build
+    if (brk >= 0) {
+        tl.away0 = song.sec[brk].start + 0.5f * bar;
+        const song_section_t* b = brk + 1 < song.count && song.sec[brk + 1].kind == SEC_BUILD ? &song.sec[brk + 1] : NULL;
+        tl.back0 = b ? b->start : song.sec[brk].end - 2 * bar;
+        tl.back1 = b ? b->end - bar : song.sec[brk].end;
+        if (b) {
+            tl.upload0 = b->start + 0.5f;
+            tl.upload1 = b->end;
+        }
+        if (brk + 1 < song.count) tl.met = (b && brk + 2 < song.count) ? song.sec[brk + 2].start : song.sec[brk + 1].start;
+    }
+    const song_section_t* last = &song.sec[song.count - 1];
+    tl.finale0 = last->kind == SEC_OUTRO ? last->start : L - 8 * bar;
+    tl.finale1 = L;
+
+    // Text: the talk goes out in order over the sections that have room
+    static const int talk[][2] = {{T_COUNTRY, T_WESTERN}, {T_DATES, T_AUGUST}, {T_PONIES, -1},
+                                  {T_STARS, -1},          {T_SADDLE, -1}};
+    int said = 0;
+    cue(T_PONYCAMP, tl.title0, tl.title1, 50);
+    cue(T_2027, tl.title0 + 1.0f, tl.title1, 140);
+    cue(T_RIDES, tl.coin + 2.5f, tl.coin + 8.0f, 225);
+    for (int i = 0; i < song.count; i++) {
+        const song_section_t* x = &song.sec[i];
+        const float           a = x->start, e = x->end;
+        switch (x->kind) {
+            case SEC_RIFF:
+            case SEC_VERSE:
+            case SEC_CHORUS: {
+                if (i == first) break;  // the logo's
+                const int halves = x->bars >= 12 ? 2 : 1;
+                for (int h = 0; h < halves && said < (int)(sizeof(talk) / sizeof(talk[0])); h++, said++) {
+                    const float h0 = a + (e - a) * h / halves + 1.0f, h1 = fminf(a + (e - a) * (h + 1) / halves - 0.5f, h0 + 9.0f);
+                    const int   big = texts[talk[said][0]].font == &font_big_hi;
+                    cue(talk[said][0], h0, h1, big ? 60 : 390);
+                    if (talk[said][1] >= 0) cue(talk[said][1], h0 + 1.0f, h1, 146);
+                }
+                break;
+            }
+            case SEC_BREAK:
+                if (i == brk) {
+                    cue(T_ZONDER, a + 1.5f * bar, e - 0.5f * bar, 70);
+                    cue(T_KUT, (a + e) * 0.5f, e - 0.5f * bar, 160);
+                }
+                break;
+            case SEC_BUILD:
+                if (tl.upload0 >= 0 && a == tl.upload0 - 0.5f) cue(T_UPLOAD, tl.upload0, tl.upload1, 330);
+                break;
+            case SEC_DROP:
+                if (a == tl.met) {
+                    cue(T_DONE, a, a + 2.5f, 330);
+                    cue(T_MET, a + 0.3f, a + 7.0f, 60);
+                    cue(T_ALTIJD, a + 1.3f, a + 7.0f, 150);
+                } else if (said < (int)(sizeof(talk) / sizeof(talk[0]))) {
+                    cue(talk[said][0], a + 1.0f, fminf(e - 0.5f, a + 9.0f), 390);
+                    said++;
+                }
+                break;
+            case SEC_OUTRO:
+            case SEC_INTRO:
+                break;
+        }
+    }
+    cue(T_FINAL, tl.finale0 + 1.0f, tl.finale1 - 1.0f, 40);
+    cue(T_FINAL2, tl.finale0 + 2.0f, tl.finale1 - 1.0f, 130);
+    cue(T_PRODUCTION, tl.finale0 + 4.0f, tl.finale1 - 1.0f, 318);
+
+    // Fireworks: at the night's choruses, all through the drops, at the outro
+    for (int i = 0; i < song.count; i++) {
+        const song_section_t* x = &song.sec[i];
+        if (x->kind == SEC_DROP) {
+            burst(x->start - 0.05f), burst(x->start + 0.1f), burst(x->start + 0.3f);
+            for (int b = 1; b < x->bars; b++) burst(x->start + b * bar - 0.05f);
+        } else if (x->kind == SEC_CHORUS && x->start > tl.night0 + 0.5f * (tl.night1 - tl.night0)) {
+            burst(x->start - 0.05f), burst(x->start + 0.2f), burst((x->start + x->end) * 0.5f);
+        } else if (x->kind == SEC_OUTRO) {
+            for (int b = 0; b < 4; b++) burst(x->start + b * bar * 0.5f);
+        }
+    }
+
+    // The camera: a viewpoint for each section, by its kind; the choruses
+    // and drops cut every two bars (see camera_cut)
+    static const int talky[] = {V_CAMP, V_CARAVAN, V_FIRE, V_PONIES, V_CORRAL, V_HIGH};
+    int              next    = 0;
+    for (int i = 0; i < song.count; i++) {
+        const song_section_t* x = &song.sec[i];
+        switch (x->kind) {
+            case SEC_INTRO: key(x->start, V_SUNSET); break;
+            case SEC_BREAK: key(x->start, V_FIRE_LOW), key((x->start + x->end) * 0.5f, V_WIDE); break;
+            case SEC_BUILD: key(x->start, V_CRANE); break;
+            case SEC_DROP: key(x->start, V_SKY), key((x->start + x->end) * 0.5f, V_SKY2); break;
+            case SEC_OUTRO: key(x->start, V_WIDE); break;
+            default:
+                key(x->start, talky[next++ % (int)(sizeof(talky) / sizeof(talky[0]))]);
+                if (x->bars >= 12) key((x->start + x->end) * 0.5f, talky[next++ % (int)(sizeof(talky) / sizeof(talky[0]))]);
+                break;
+        }
+    }
+    key(L, V_SUNSET);
+}
+
+// Hard cuts in the choruses and drops: every two bars another viewpoint,
+// drifting slowly; NULL outside them
+static const int cut_views[] = {V_FIRE, V_PONIES, V_CRANE, V_CAMP, V_CORRAL, V_CARAVAN, V_SKY, V_HIGH};
+
+static int camera_cut(float t, float pos[3], float at[3]) {
+    const song_section_t* x = song_section_at(&song, t);
+    if (x->kind != SEC_CHORUS && x->kind != SEC_DROP) return 0;
+    const float rel  = (t - x->start) / (2 * song.bar_s);
+    const int   shot = (int)rel;
+    if (shot == 0) return 0;  // each section opens on its own key
+    const key_t* v   = &views[cut_views[(shot * 3 + (int)(x->start)) % (int)(sizeof(cut_views) / sizeof(cut_views[0]))]];
+    const float  u   = rel - shot;  // 0..1 through the shot
+    // a slow dolly in, sideways a little
+    for (int i = 0; i < 3; i++) {
+        pos[i] = v->pos[i] + (v->at[i] - v->pos[i]) * 0.12f * u;
+        at[i]  = v->at[i];
+    }
+    pos[0] += (u - 0.5f) * 0.8f;
+    return 1;
+}
+
+// ---------------------------------------------------------------- the camp
+// Props pitch in one by one on the beat, fly away at the break, come back
+// in the build. camp_offset gives the prop's lift and spin; 0: not there.
+
+#define CAMP_PROPS 40
+static int camp_props;  // counted by demo_render each frame
+
+static float landing(float t, float land) {
+    if (t >= land) {  // a bounce, dying away
+        const float a = t - land;
+        return a < 0.6f ? 0.35f * fabsf(sinf(a * PI / 0.3f)) * expf(-a * 5.0f) : 0.0f;
+    }
+    const float u = (land - t) / 0.6f;  // falls from 14 m in 0.6 s
+    return 14.0f * u * u;
+}
+
+static int camp_offset(int k, float t, float* lift, float* spin, float* side) {
+    const float beat = 60.0f / song.bpm;
+    float       step = (tl.pitch1 - tl.pitch0) / CAMP_PROPS;
+    step             = step >= beat ? floorf(step / beat) * beat : beat * 0.5f;
+    const float land = tl.pitch0 + k * step;
+    *spin = *side = 0.0f;
+    if (tl.back0 >= 0) {
+        float bstep = (tl.back1 - tl.back0) / CAMP_PROPS;
+        bstep       = bstep >= beat ? floorf(bstep / beat) * beat : beat * 0.5f;
+        const float back = tl.back0 + k * bstep;
+        if (t >= back - 0.6f) {
+            *lift = landing(t, back);
+            return 1;
+        }
+        const float away = tl.away0 + k * 0.07f;
+        if (t >= away) {
+            const float a = t - away;
+            *lift         = 1.5f * a * a + 0.8f * a;
+            *spin         = a * 70.0f * (k & 1 ? 1 : -1);
+            *side         = a * a * 0.6f * (k % 3 - 1);
+            return *lift < 45.0f;
+        }
+    }
+    if (t < land - 0.6f) return 0;
+    *lift = landing(t, land);
+    return 1;
+}
+
+// How much of the camp stands: 0 to 1, for the fire and the lights
+static float camp_standing(float t) {
+    float on = smooth(tl.pitch1 - 2.0f, tl.pitch1, t);
+    if (tl.away0 >= 0 && t >= tl.away0) on = 1.0f - smooth(tl.away0, tl.away0 + 1.0f, t);
+    if (tl.back1 >= 0 && t >= tl.back1 - 1.0f) on = smooth(tl.back1 - 1.0f, tl.back1 + 0.5f, t);
+    return on;
 }
 
 // Party colours, RGB 0..1
@@ -411,12 +723,12 @@ static const float anchors[][3] = {
 #define ANCHORS ((int)(sizeof(anchors) / sizeof(anchors[0])))
 
 static int festoon(render_particle_t* out, float t) {
-    const float on = smooth(7.0f, 9.0f, t);
+    const float on = camp_standing(t);
     if (on <= 0.0f) return 0;
     const int   per   = BULBS / (ANCHORS - 1);
     const float kick  = kick_pulse(t);
-    const int   beat  = (int)beat_count(t);
-    const int   drop  = t >= 37.5f;
+    const int   beat  = beat_count(t);
+    const int   drop  = song_section_at(&song, t)->kind == SEC_DROP;
     int         n     = 0;
     for (int s = 0; s < ANCHORS - 1; s++) {
         const float* a = anchors[s];
@@ -441,20 +753,6 @@ static int festoon(render_particle_t* out, float t) {
     return n;
 }
 
-// Fireworks: a burst at the drop, then one each bar, then a finale
-typedef struct {
-    float t, x, y, z;
-    int   colour;
-} burst_t;
-
-static const burst_t bursts[] = {
-    {37.45f, -6, 8.5f, 18, 0},  {37.6f, -1, 10.0f, 20, 1},  {37.8f, -10, 7.5f, 16, 2},  {39.4f, -3, 9.0f, 17, 3},
-    {41.3f, -8, 9.5f, 19, 4},   {43.1f, 1, 8.0f, 18, 5},   {45.0f, -5, 9.5f, 20, 0},   {46.9f, -11, 8.5f, 17, 1},
-    {48.75f, -2, 9.5f, 18, 2},  {50.6f, -7, 8.0f, 19, 3},  {52.5f, -4, 9.5f, 18, 4},   {52.7f, 0, 8.5f, 17, 1},
-    {53.4f, -9, 10.0f, 19, 0}, {54.4f, -2, 7.5f, 16, 2},  {55.3f, 2, 9.5f, 20, 5},    {56.25f, -6, 9.0f, 18, 3},
-    {56.6f, -1, 10.5f, 19, 4},   {57.2f, -10, 8.5f, 17, 0},  {58.1f, -4, 9.5f, 18, 1},
-};
-#define BURSTS   ((int)(sizeof(bursts) / sizeof(bursts[0])))
 #define PER_BURST 60
 #define CLIMB    0.7f  // seconds from the ground to the burst
 #define FADE     1.8f
@@ -464,7 +762,7 @@ static float fw_flash[3];  // light the sky's bursts throw on the camp
 static int fireworks(render_particle_t* out, float t) {
     int n = 0;
     fw_flash[0] = fw_flash[1] = fw_flash[2] = 0.0f;
-    for (int b = 0; b < BURSTS && n < SPARKS; b++) {
+    for (int b = 0; b < nbursts && n < SPARKS; b++) {
         const burst_t* f   = &bursts[b];
         const float    age = t - f->t;
         const float*   c   = palette[f->colour];
@@ -509,78 +807,108 @@ static int fireworks(render_particle_t* out, float t) {
 }
 
 // ---------------------------------------------------------------- overlay
-// Text and the deFEEST logo at the panel's 800x480, over the scene
+// Text, the deFEEST logo, the upload bar and the greetings scroller, at the
+// panel's 800x480 over the scene
 
-typedef struct {
-    float              start, end;  // seconds
-    const text_font_t* font;
-    const char*        text;
-    int                y;  // top, in overlay pixels
-    uint32_t           colour;
-} cue_t;
-
-#define GOLD  0xFFD200
-#define CREAM 0xFFF4B0
-static const cue_t cues[] = {
-    {2.0f, 9.5f, &font_big_hi, "PonyCamp", 50, GOLD},
-    {3.0f, 9.5f, &font_big_hi, "2027", 140, CREAM},
-    {12.5f, 18.0f, &font_small_hi, "rides again", 225, CREAM},  // under the deFEEST logo
-    {19.0f, 26.5f, &font_big_hi, "Country", 60, GOLD},
-    {20.0f, 26.5f, &font_big_hi, "& Western", 144, GOLD},
-    {27.5f, 35.0f, &font_big_hi, "12 - 15", 60, CREAM},
-    {28.5f, 35.0f, &font_big_hi, "August 2027", 148, GOLD},
-    {36.0f, 43.0f, &font_small_hi, "Ponies - tents - campfire", 380, CREAM},
-    {44.0f, 50.5f, &font_small_hi, "Saddle up, partner!", 400, GOLD},
-    {51.0f, 58.5f, &font_big_hi, "PonyCamp 2027", 80, GOLD},
-    {52.0f, 58.5f, &font_small_hi, "12 - 15 August", 176, CREAM},
-};
-#define CUES (sizeof(cues) / sizeof(cues[0]))
-
-static ov_image_t*       cue_img[CUES];
+static ov_image_t*       text_img[TEXTS];
 static const ov_image_t* logo;
+static ov_image_t*       bar_img;  // one solid pixel row, scaled by the PPA
+
+// The greetings: a sine scroller along the bottom in the outro. Its long
+// strip is drawn once; each frame copies an 800 pixel window into one of
+// two pictures (the PPA may still read the other).
+static const char greetings[] =
+    "deFEEST greets ...   badge.team   *   Desire   *   Fairlight   *   TempesT   *   Nuance   *   Haujobb   *   "
+    "Rebels   *   The Solaris Agency   *   TRSI   *   Hokuto Force   *   Abyss-Connection   *   Extend   *   "
+    "Atlantis   *   Radwar   *   Fake   *   Slackers   *   Resistance   *   Poo-Brain   *   Rabenauge   *   "
+    "Limp Ninja   *   Wildfurs   *   Trepaan   *   Success & The Ruling Company   *   Turboanalisis   *   "
+    "5711   *   Loonies   *   Triad   *   RBBS   *   ... and everyone at PonyCamp!          ";
+#define SCROLL_AMP 16
+static ov_image_t* scroll_strip;
+static ov_image_t* scroll_pic[2];
+static int         scroll_flip;
 
 void demo_set_logo(const void* img) {
     logo = img;
 }
 
 static void overlay_init(void) {
-    for (unsigned i = 0; i < CUES; i++) {
-        if (cue_img[i] == NULL) {
-            cue_img[i] = overlay_text(cues[i].font, cues[i].text, cues[i].colour, cues[i].font == &font_big_hi ? 5 : 3);
-        }
+    for (int i = 0; i < TEXTS; i++) {
+        if (text_img[i] == NULL) text_img[i] = overlay_text(texts[i].font, texts[i].text, texts[i].colour, texts[i].font == &font_big_hi ? 5 : 3);
+    }
+    if (bar_img == NULL && (bar_img = overlay_image_alloc(16, 2)) != NULL) {
+        for (int i = 0; i < 32; i++) bar_img->argb[i] = 0xFF000000u | GOLD;
+    }
+    if (scroll_strip == NULL) scroll_strip = overlay_text(&font_small_hi, greetings, 0xFFE060, 3);
+    for (int i = 0; i < 2 && scroll_strip != NULL; i++) {
+        if (scroll_pic[i] == NULL) scroll_pic[i] = overlay_image_alloc(OV_W, scroll_strip->h + 2 * SCROLL_AMP);
     }
 }
 
+// The scroller's picture for time u (seconds into the outro)
+static const ov_image_t* scroller(float u) {
+    if (scroll_strip == NULL || scroll_pic[0] == NULL || scroll_pic[1] == NULL) return NULL;
+    ov_image_t* pic = scroll_pic[scroll_flip ^= 1];
+    memset(pic->argb, 0, (size_t)pic->w * pic->h * 4);
+    const int sw = scroll_strip->w, sh = scroll_strip->h;
+    const int x0 = (int)(u * 150.0f) - OV_W;  // 150 pixels a second, in from the right
+    for (int x = 0; x < OV_W; x++) {
+        int sx = x0 + x;
+        if (sx < 0) continue;
+        sx %= sw;
+        const int dy = SCROLL_AMP + (int)(SCROLL_AMP * sinf(x * 0.012f + u * 3.0f));
+        const uint32_t* src = scroll_strip->argb + sx;
+        uint32_t*       dst = pic->argb + dy * pic->w + x;
+        for (int y = 0; y < sh; y++) dst[y * pic->w] = src[y * sw];
+    }
+    return pic;
+}
+
 void demo_overlay(ov_frame_t* f, uint32_t t_ms) {
-    const float t = (t_ms % LENGTH) / 1000.0f;
-    f->count      = 0;
+    song_ensure();
+    const float t    = (float)(t_ms % demo_length_ms()) / 1000.0f;
+    const float kick = kick_pulse(t);
+    f->count         = 0;
 
     // deFEEST: spins in like a tossed coin (the PPA scales it in width and
     // mirrors its back), lands facing us, and shrinks away
-    if (logo != NULL && t > 10.0f && t < 19.0f) {
-        const float land  = smooth(10.0f, 13.0f, t);
+    const float c0 = tl.coin;
+    if (logo != NULL && t > c0 && t < c0 + 9.0f) {
+        const float land  = smooth(c0, c0 + 3.0f, t);
         const float angle = (1.0f - land) * 5.0f * PI;  // two and a half turns, slowing down
         const float c     = cosf(angle);
-        const float away  = smooth(17.0f, 19.0f, t);
-        const float size  = mixf(0.2f, 0.75f, smooth(10.0f, 12.0f, t)) * (1.0f - 0.8f * away);
+        const float away  = smooth(c0 + 7.0f, c0 + 9.0f, t);
+        const float size  = mixf(0.2f, 0.75f, smooth(c0, c0 + 2.0f, t)) * (1.0f - 0.8f * away) * (1.0f + 0.04f * kick);
         const int   h     = (int)(logo->h * size);
         const int   w     = (int)(logo->w * size * fabsf(c));
         const int   alpha = (int)(255 * (1.0f - away));
         overlay_add(f, logo, (OV_W - w) / 2, 50 + (int)(logo->h * 0.75f - h) / 2, w, h, alpha, c < 0.0f);
     }
 
-    // deFEEST again at the end, bouncing on the kick under the fireworks
-    const float kick = kick_pulse(t);
-    if (logo != NULL && t > 52.0f && t < 58.8f) {
-        const float in   = smooth(52.0f, 53.0f, t) * (1.0f - smooth(58.0f, 58.8f, t));
-        const float size = 0.5f * (0.85f + 0.15f * in) * (1.0f + 0.06f * kick);
-        const int   w = (int)(logo->w * size), h = (int)(logo->h * size);
-        overlay_add(f, logo, (OV_W - w) / 2, 330 - h / 2, w, h, (int)(255 * in), false);
+    // The finale: the logo bounces on the kick under the title, and the
+    // greetings scroll along the bottom
+    if (t > tl.finale0) {
+        const float in = smooth(tl.finale0, tl.finale0 + 1.0f, t) * (1.0f - smooth(tl.finale1 - 0.8f, tl.finale1, t));
+        if (logo != NULL) {
+            const float size = 0.45f * (0.85f + 0.15f * in) * (1.0f + 0.06f * kick);
+            const int   w = (int)(logo->w * size), h = (int)(logo->h * size);
+            overlay_add(f, logo, (OV_W - w) / 2, 250 - h / 2, w, h, (int)(255 * in), false);
+        }
+        const ov_image_t* sc = scroller(t - tl.finale0);
+        if (sc != NULL) overlay_add(f, sc, 0, OV_H - sc->h - 6, sc->w, sc->h, (int)(255 * in), false);
     }
 
-    for (unsigned i = 0; i < CUES; i++) {
+    // The upload: a gold bar that fills with the build
+    if (bar_img != NULL && tl.upload0 >= 0 && t > tl.upload0 && t < tl.upload1 + 2.5f) {
+        const float fill = clampf((t - tl.upload0) / (tl.upload1 - tl.upload0), 0, 1);
+        const float in   = smooth(tl.upload0, tl.upload0 + 0.5f, t) * (1.0f - smooth(tl.upload1 + 1.5f, tl.upload1 + 2.5f, t));
+        const int   w    = 16 + (int)(fill * 584);
+        overlay_add(f, bar_img, 100, 390, w, 16, (int)(255 * in), false);
+    }
+
+    for (int i = 0; i < ncues; i++) {
         const cue_t*      c   = &cues[i];
-        const ov_image_t* img = cue_img[i];
+        const ov_image_t* img = text_img[c->text];
         if (img == NULL || t < c->start || t > c->end) continue;
         const float in  = smooth(c->start, c->start + 0.8f, t);
         const float out = 1.0f - smooth(c->end - 0.8f, c->end, t);
@@ -594,23 +922,37 @@ void demo_overlay(ov_frame_t* f, uint32_t t_ms) {
 
 // ---------------------------------------------------------------- frame
 
+// A camp prop: pitched in, flown away and brought back by camp_offset
+static render_obj_t* camp(const demo_mesh_t* m, float x, float y, float z, float yaw, float scale, float t) {
+    float lift, spin, side;
+    if (m == NULL || !camp_offset(camp_props++, t, &lift, &spin, &side)) return NULL;
+    render_obj_t* o = add(m, x + side * (x < 0 ? -1 : 1), y + lift, z, yaw + spin, scale);
+    if (o != NULL && spin != 0.0f) o->rot[2] = turns(spin * 0.5f);
+    return o;
+}
+
 void demo_render(uint16_t* fb, uint32_t t_ms) {
     static int stars_ready;
     if (!stars_ready) {
         stars_init();
         stars_ready = 1;
     }
-    const float t = (t_ms % LENGTH) / 1000.0f;
+    song_ensure();
+    const float t    = (float)(t_ms % demo_length_ms()) / 1000.0f;
+    const float kick = kick_pulse(t);
+    const sec_kind_t kind = song_section_at(&song, t)->kind;
+    const int   party = kind == SEC_CHORUS || kind == SEC_DROP;
 
     // Sun: from a little above the horizon to below it; then night
-    const float night  = smooth(12.0f, 34.0f, t);
-    const float elev   = mixf(7.0f, -8.0f, smooth(0.0f, 30.0f, t)) * PI / 180;
+    const float night  = smooth(tl.night0, tl.night1, t);
+    const float elev   = mixf(7.0f, -8.0f, smooth(0.0f, tl.sun1, t)) * PI / 180;
     const float azim   = 8.0f * PI / 180;
     float       sun[3] = {cosf(elev) * sinf(azim), sinf(elev), cosf(elev) * cosf(azim)};
 
-    // Camera
+    // Camera: the keys, or a hard cut in the party; it leans in on the kick
     float pos[3], at[3];
-    camera_at(t, pos, at);
+    if (!camera_cut(t, pos, at)) camera_at(t, pos, at);
+    for (int i = 0; i < 3; i++) pos[i] += (at[i] - pos[i]) * 0.025f * kick * (party ? 1.0f : 0.4f);
     const float  dx = at[0] - pos[0], dy = at[1] - pos[1], dz = at[2] - pos[2];
     const float  yaw   = -atan2f(dx, dz);
     const float  pitch = atan2f(dy, sqrtf(dx * dx + dz * dz));
@@ -624,18 +966,22 @@ void demo_render(uint16_t* fb, uint32_t t_ms) {
     uint64_t t1 = now();
     stages.sky  = (uint32_t)(t1 - t0);
 
-    // Light: a low warm sun, then a cool night; the fire lights at 10 s
-    const float    fire    = smooth(9.0f, 12.0f, t) * (1.0f + 0.25f * kick_pulse(t));
+    // Light: a low warm sun, then a cool night; the fire burns while the
+    // camp stands, and jumps on the kick
+    const float    standing = camp_standing(t);
+    const float    fire    = standing * (1.0f + 0.25f * kick);
     int            nparts  = fire_particles(t, fire);
     nparts += festoon(parts + nparts, t);
     nparts += fireworks(parts + nparts, t);
+    // the drop after the break flashes white on every beat
+    const float    strobe  = (tl.met >= 0 && kind == SEC_DROP && t >= tl.met) ? 0.35f * kick * kick : 0.0f;
     const float    flicker = 1.0f + 0.12f * sinf(t * 13.0f) + 0.08f * sinf(t * 7.3f + 1.0f) + 0.05f * sinf(t * 23.0f);
     const float    sunk    = clampf(1.0f - night * 1.3f, 0, 1);
     render_light_t light   = {
         {sun[0], fmaxf(sun[1], 0.25f), sun[2]},
         {1.10f * sunk, 0.70f * sunk, 0.45f * sunk},
-        {mixf(0.55f, 0.13f, night) + fw_flash[0], mixf(0.42f, 0.15f, night) + fw_flash[1],
-         mixf(0.45f, 0.28f, night) + fw_flash[2]},
+        {mixf(0.55f, 0.13f, night) + fw_flash[0] + strobe, mixf(0.42f, 0.15f, night) + fw_flash[1] + strobe,
+         mixf(0.45f, 0.28f, night) + fw_flash[2] + strobe},
         {0, 0.4f, 0},
         {1.8f * fire * flicker, 1.0f * fire * flicker, 0.4f * fire * flicker},
         7.0f,
@@ -644,58 +990,77 @@ void demo_render(uint16_t* fb, uint32_t t_ms) {
         40.0f,
     };
 
-    // The scene
-    // The ground first: past 32 m everything has the deepest z (255), and a
-    // tie goes to what is drawn later, so the mesas must come after it.
-    nobj = 0;
+    // The scene: the desert stays, the camp comes and goes
+    nobj       = 0;
+    camp_props = 0;
     add(m_ground, 0, 0, 0, 0, 1);
     add(m_mesa[0], -14, 0, 24, 10, 1.6f);
     add(m_mesa[1], 7, 0, 27, 40, 1.5f);
     add(m_mesa[2], 21, 0, 21, 75, 1.4f);
     add(m_mesa[2], -26, 0, 17, 200, 1.5f);
-    add(m_tent[0], -3.2f, 0, 2.6f, 25, 1);
-    add(m_tent[1], -1.0f, 0, 4.1f, -8, 1);
-    add(m_tent[2], 1.8f, 0, 4.6f, 12, 1);
-    add(m_tipi, -5.8f, 0, 4.8f, 0, 1);
-    add(m_poles, -5.8f, 0, 4.8f, 0, 1);
-    add(m_caravan, -6.6f, 0, 1.0f, 70, fit_length(m_caravan, 3.6f));
-    add(m_corral, PROC_CORRAL_X, 0, PROC_CORRAL_Z, 0, 1);
-    add(m_hay, 2.6f, 0, -1.8f, 20, 1);
-    add(m_hay, 3.5f, 0, -2.1f, -10, 1);
-    add(m_hay, 3.0f, 0.5f, -1.95f, 5, 1);
-    add(m_sign, 1.6f, 0, -6.2f, -15, 1);  // clear of the camera path from 24 to 32 s (z -3.5)
     add(m_cactus, -9, 0, 8, 30, 1);
     add(m_cactus, 9.5f, 0, 7.5f, 200, 0.8f);
     add(m_cactus, -11.5f, 0, -2, 120, 0.9f);
     add(m_cactus, 12.5f, 0, 0.5f, 80, 1.1f);
     add(m_cactus, 3.5f, 0, 12, 260, 1.2f);
-    // The campfire: a ring of stones, coals, logs leaning together
+    // the fire first, then the camp around it
     for (int i = 0; i < 9; i++) {
         const float a = 2 * PI * i / 9;
-        add(m_stone, cosf(a) * 0.62f, 0, sinf(a) * 0.62f, i * 47.0f, 1);
+        camp(m_stone, cosf(a) * 0.62f, 0, sinf(a) * 0.62f, i * 47.0f, 1, t);
     }
-    render_obj_t* c = add(m_coals, 0, 0, 0, 0, 1);
-    c->emissive     = 1;
+    render_obj_t* c = camp(m_coals, 0, 0, 0, 0, 1, t);
+    if (c) c->emissive = 1;
     for (int i = 0; i < 4; i++) {
-        render_obj_t* l = add(m_log, cosf(i * PI / 2) * 0.28f, 0.22f, sinf(i * PI / 2) * 0.28f, -i * 90.0f, 1);
-        l->rot[2]       = turns(-38);  // lean in
+        render_obj_t* l = camp(m_log, cosf(i * PI / 2) * 0.28f, 0.22f, sinf(i * PI / 2) * 0.28f, -i * 90.0f, 1, t);
+        if (l && l->rot[2] == 0) l->rot[2] = turns(-38);  // lean in
     }
-    // Ponies trot around the corral
+    camp(m_tent[0], -3.2f, 0, 2.6f, 25, 1, t);
+    camp(m_tent[1], -1.0f, 0, 4.1f, -8, 1, t);
+    camp(m_tent[2], 1.8f, 0, 4.6f, 12, 1, t);
+    camp(m_tipi, -5.8f, 0, 4.8f, 0, 1, t);
+    camp(m_poles, -5.8f, 0, 4.8f, 0, 1, t);
+    camp(m_caravan, -6.6f, 0, 1.0f, 70, fit_length(m_caravan, 3.6f), t);
+    camp(m_corral, PROC_CORRAL_X, 0, PROC_CORRAL_Z, 0, 1, t);
+    camp(m_hay, 2.6f, 0, -1.8f, 20, 1, t);
+    camp(m_hay, 3.5f, 0, -2.1f, -10, 1, t);
+    camp(m_hay, 3.0f, 0.5f, -1.95f, 5, 1, t);
+    camp(m_sign, 1.6f, 0, -6.2f, -15, 1, t);
+    if (m_goat) camp(m_goat, 4.3f, 0, -2.6f, -60 + 10 * sinf(t), fit_height(m_goat, 0.75f), t);
+    if (m_cavia) camp(m_cavia, -1.3f, 0, -0.9f, 200 + 25 * sinf(t * 0.7f), fit_length(m_cavia, 0.35f), t);
+
+    // Ponies trot around the corral, and dance in the party: a jump on the
+    // kick, a rear every other beat. The first one never leaves.
     const float pony_s = fit_height(m_pony, 1.35f);
     for (int i = 0; i < 3; i++) {
-        const float a   = t * 0.55f + i * 2 * PI / 3;
-        const float r   = PROC_CORRAL_R * 0.62f;
-        const float bob = fabsf(sinf(t * 7.0f + i)) * 0.07f;
-        render_obj_t* p = add(m_pony, PROC_CORRAL_X + cosf(a) * r, bob, PROC_CORRAL_Z + sinf(a) * r,
-                              -a * 180 / PI, pony_s);
-        p->rot[0] = turns(3.0f * sinf(t * 7.0f + i));
+        const float a    = t * 0.55f + i * 2 * PI / 3;
+        const float r    = PROC_CORRAL_R * 0.62f;
+        const float bob  = fabsf(sinf(t * 7.0f + i)) * 0.07f + (party ? 0.25f * kick : 0.0f);
+        const float rear = party && ((beat_count(t) + i) & 1) ? 18.0f * kick : 0.0f;
+        render_obj_t* p  = i == 0 ? add(m_pony, PROC_CORRAL_X + cosf(a) * r, bob, PROC_CORRAL_Z + sinf(a) * r, -a * 180 / PI, pony_s)
+                                  : camp(m_pony, PROC_CORRAL_X + cosf(a) * r, bob, PROC_CORRAL_Z + sinf(a) * r, -a * 180 / PI, pony_s, t);
+        if (p) p->rot[0] = turns(3.0f * sinf(t * 7.0f + i) - rear);
     }
+
+    // Bitterballen: deFEEST's catering circles the camp in the party, each on
+    // its own Lissajous path, and swells on the kick
+    if (m_bitter && party && standing > 0.5f) {
+        const float in = smooth(song_section_at(&song, t)->start, song_section_at(&song, t)->start + 1.0f, t);
+        for (int i = 0; i < 8; i++) {
+            const float ph = i * 0.785f;
+            const float x  = 3.2f * sinf(t * (0.31f + 0.04f * i) + ph);
+            const float y  = 2.6f + 0.9f * sinf(t * (0.53f + 0.05f * i) + 2 * ph) + (1.0f - in) * 12.0f;
+            const float z  = 1.5f + 2.6f * sinf(t * (0.27f + 0.03f * i) + 3 * ph);
+            render_obj_t* b = add(m_bitter, x, y, z, t * 90 + i * 40, fit_height(m_bitter, 0.32f) * (1.0f + 0.25f * kick));
+            if (b) b->rot[0] = turns(t * 70 + i * 30);
+        }
+    }
+
     // A tumbleweed rolls past now and then
     const float tw = fmodf(t, 20.0f);
     if (tw < 9.0f) {
         const float   x = -12 + tw * 2.8f;
         render_obj_t* w = add(m_tumble, x, fabsf(sinf(tw * 3.0f)) * 0.4f, -1.5f, 0, 1);
-        w->rot[2]       = turns(-x / 0.35f * 180 / PI);
+        if (w) w->rot[2] = turns(-x / 0.35f * 180 / PI);
     }
 
     t0 = now();

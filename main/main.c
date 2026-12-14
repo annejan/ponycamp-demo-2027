@@ -16,6 +16,7 @@
 // bench with that many copies, 0 back to the show, Esc leaves.
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -413,6 +414,24 @@ void app_main(void) {
         ESP_LOGI(TAG, "Overlay on the PPA; deFEEST logo %s", logo_blob ? "loaded" : "missing");
         heap_caps_free(logo_blob);
         tpk_display_set_overlay(ppa_overlay_draw, NULL);
+    }
+    {
+        // The song map next to music.wav (src/song.h)
+        size_t   map_size = 0;
+        uint8_t* map      = read_blob(DATA_DIR "/music.map", &map_size);
+        if (map != NULL) {
+            char* text = malloc(map_size + 1);
+            if (text != NULL) {
+                memcpy(text, map, map_size);
+                text[map_size] = 0;
+                char error[96] = "";
+                const int r    = demo_set_song(text, error, sizeof(error));
+                ESP_LOGI(TAG, "Song map: %s", r == 0 ? "loaded" : error);
+                free(text);
+            }
+            heap_caps_free(map);
+        }
+        ESP_LOGI(TAG, "Show: %lu ms", (unsigned long)demo_length_ms());
     }
     if (have_card && music_open(DATA_DIR "/music.wav", TPK_AUDIO_SAMPLE_RATE)) {
         while (music_pump()) {
