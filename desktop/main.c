@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "demo.h"
+#include "music.h"
 #include "overlay.h"
 #include "render.h"
 
@@ -47,6 +48,19 @@ static int write_ppm(const char* path, const uint16_t* fb) {
     }
     fclose(f);
     return 0;
+}
+
+// Music: SDL's callback decodes, a thread reads the file
+static void audio_cb(void* ud, Uint8* stream, int len) {
+    (void)ud;
+    music_fill((int16_t*)stream, len / 4);
+}
+static void* music_reader(void* arg) {
+    (void)arg;
+    for (;;) {
+        if (!music_pump()) SDL_Delay(10);
+    }
+    return NULL;
 }
 
 // The second band on a thread of its own, as core 1 on the badge
@@ -185,7 +199,7 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
         fprintf(stderr, "SDL: %s\n", SDL_GetError());
         return 1;
     }
@@ -195,6 +209,25 @@ int main(int argc, char** argv) {
     SDL_Texture*  tex =
         SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, OV_W, OV_H);
 
+    bool music = false;
+    {
+        char        path[512];
+        const char* slash = strrchr(blob_path, '/');
+        snprintf(path, sizeof(path), "%.*smusic.wav", slash ? (int)(slash - blob_path + 1) : 0, blob_path);
+        SDL_AudioSpec want = {.freq = 44100, .format = AUDIO_S16SYS, .channels = 2, .samples = 1024, .callback = audio_cb};
+        if (music_open(path, 44100)) {
+            while (music_pump()) {
+            }
+            pthread_t reader;
+            pthread_create(&reader, NULL, music_reader, NULL);
+            if (SDL_OpenAudio(&want, NULL) == 0) {
+                SDL_PauseAudio(0);
+                music = true;
+            }
+        } else {
+            printf("no music: %s\n", music_error());
+        }
+    }
     const uint32_t start  = SDL_GetTicks();
     uint32_t       beat   = start;
     uint64_t       render = 0;
@@ -211,7 +244,10 @@ int main(int argc, char** argv) {
             }
         }
         const uint64_t t0 = SDL_GetPerformanceCounter();
-        const uint32_t now = SDL_GetTicks() - start;
+        uint32_t now = SDL_GetTicks() - start;
+        if (music && music_length_ms() > 0) {
+            now = (uint32_t)((uint64_t)(music_ms() % music_length_ms()) * demo_length_ms() / music_length_ms());
+        }
         ov.count           = 0;
         if (copies > 0) {
             bench_render(fb, now);

@@ -97,6 +97,12 @@ Render time per frame (`demo_render`, one core, 400x240, PPA to
   full 800x480 as an overlay that the PPA scales, rotates, mirrors and
   blends (alpha) onto the panel after the scene. The desktop build does
   the same in software.
+- Music (the human: "stream from SD I guess (cheapest)"): an IMA ADPCM
+  WAV from /sd/ponycamp/music.wav (src/music.c, bit-exact with ffmpeg's
+  decoder), a reader task on core 0 keeps a ring of 16 blocks full, the
+  audio task decodes and resamples to 44100 Hz. The show's clock is the
+  music's, scaled to the show's 60 s. Until the human picks a track, a
+  stand-in made by tools/make_tune.py (CC0, boom-chick in G, 112 bpm).
 - "at-least 25 FPS since we are in PAL teretory": the show must hold
   25 fps on the badge, 40 ms a frame.
 

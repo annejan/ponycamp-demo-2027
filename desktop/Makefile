@@ -8,7 +8,7 @@ CFLAGS  ?= -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-unused-function
 CFLAGS  += -DRENDER_PROBE -std=gnu11 -I../src -I../third_party/small3dlib $(shell sdl2-config --cflags) $(EXTRA_CFLAGS)
 LDLIBS  += $(shell sdl2-config --libs) -lm -lpthread
 
-SRCS := main.c ../src/render.c ../src/render_core.c ../src/render_core_b.c ../src/scene.c ../src/bench.c ../src/proc.c ../src/show.c ../src/text.c ../src/overlay.c
+SRCS := main.c ../src/render.c ../src/render_core.c ../src/render_core_b.c ../src/scene.c ../src/bench.c ../src/proc.c ../src/show.c ../src/text.c ../src/overlay.c ../src/music.c
 
 ponycamp: $(SRCS) $(wildcard ../src/*.h)
 	$(CC) $(CFLAGS) -o $@ $(SRCS) $(LDLIBS)

@@ -25,6 +25,7 @@
 #include "bsp/power.h"
 #include "bsp/storage.h"
 #include "demo.h"
+#include "music.h"
 #include "ppa_overlay.h"
 #include "render.h"
 #include "esp_app_desc.h"
@@ -35,6 +36,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
+#include "tpk_audio.h"
 #include "tpk_crashlog.h"
 #include "tpk_display.h"
 #include "tpk_sdlog.h"
@@ -60,9 +62,14 @@ static esp_err_t mount_sd_card(void) {
     return err;
 }
 
+static bool audio_on;
+
 static void leave(void) {
     tpk_crashlog_pause(true);
     ESP_LOGI(TAG, "Leaving");
+    if (audio_on) {
+        tpk_audio_stop();  // a restart while I2S plays can leave a light-blue screen
+    }
     tpk_sdlog_flush();
     if (!tpk_display_present_wait_ms(500)) {
         ESP_LOGW(TAG, "The last picture did not finish in 500 ms");
@@ -218,10 +225,31 @@ static void phase_end(phase_t* p) {
     uint32_t us, items, failed;
     ppa_overlay_take_stats(&us, &items, &failed);
     const uint32_t shown = d.presented - p->display0.presented;
+    ESP_LOGI(TAG, "BENCH music: %lu ms played, %lu underruns", (unsigned long)music_ms(),
+             (unsigned long)music_underruns());
     ESP_LOGI(TAG, "BENCH panel: %lu shown = %.1f fps, %lu replaced; overlay %.2f ms a shown frame, %lu items, %lu PPA failures",
              (unsigned long)shown, shown / secs, (unsigned long)(d.replaced - p->display0.replaced),
              shown ? us / 1000.0f / shown : 0.0f, (unsigned long)items, (unsigned long)failed);
     tpk_sdlog_flush();
+}
+
+// The music's reader: keeps the ring of file blocks full, from the card
+static void music_task(void* arg) {
+    (void)arg;
+    for (;;) {
+        if (!music_pump()) vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
+// The show's clock: the music's, scaled to the show's length, when there is
+// music; the timer otherwise
+static uint32_t show_ms(int64_t start_us) {
+    const uint32_t len = music_length_ms();
+    if (audio_on && len > 0) {
+        const uint32_t pos = music_ms() % len;
+        return (uint32_t)((uint64_t)pos * demo_length_ms() / len);
+    }
+    return (uint32_t)((esp_timer_get_time() - start_us) / 1000);
 }
 
 // Where the time of a frame goes: the show at 120 fixed moments, with the
@@ -368,6 +396,18 @@ void app_main(void) {
         heap_caps_free(logo_blob);
         tpk_display_set_overlay(ppa_overlay_draw, NULL);
     }
+    if (have_card && music_open(DATA_DIR "/music.wav", TPK_AUDIO_SAMPLE_RATE)) {
+        while (music_pump()) {
+        }
+        if (xTaskCreatePinnedToCore(music_task, "music", 4096, NULL, 4, NULL, 0) == pdPASS &&
+            tpk_audio_start(music_fill) == ESP_OK) {
+            audio_on = true;
+            tpk_audio_set_volume(60);
+        }
+        ESP_LOGI(TAG, "Music: %lu ms a loop, %s", (unsigned long)music_length_ms(), audio_on ? "playing" : "no audio");
+    } else {
+        ESP_LOGW(TAG, "No music: %s", music_error());
+    }
     ESP_LOGI(TAG, "%lu meshes", (unsigned long)scene.mesh_count);
 
     // Autorun: "bench" (1, 2 and 4 copies, `run_s` seconds each) or "show"
@@ -445,7 +485,7 @@ void app_main(void) {
             continue;
         }
         const int64_t t0 = esp_timer_get_time();
-        const uint32_t t_ms = (uint32_t)((t0 - start_us) / 1000);
+        const uint32_t t_ms = phase.copies > 0 ? (uint32_t)((t0 - start_us) / 1000) : show_ms(start_us);
         if (phase.copies > 0) {
             bench_render(pic, t_ms);
         } else {

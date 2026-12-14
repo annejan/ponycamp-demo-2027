@@ -12,6 +12,7 @@ idf_component_register(
 		"../src/show.c"
 		"../src/text.c"
 		"../src/overlay.c"
+		"../src/music.c"
 		"ppa_overlay.c"
 	PRIV_REQUIRES
 		esp_app_format
@@ -21,6 +22,7 @@ idf_component_register(
 		badge-bsp
 		tpk_badge_hid
 		tpk_display
+		tpk_audio
 		esp_driver_ppa
 		tpk_sdlog
 		tpk_crashlog
