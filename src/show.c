@@ -209,10 +209,11 @@ static void draw_sky(uint16_t* fb, float t, const float cam[3], const float sun_
             r = mixf(mr, zr, k), g = mixf(mg, zg, k), b = mixf(mb, zb, k);
         }
         // a little dither between the two nearest RGB565 values
-        const uint16_t c0  = rgbf(r, g, b);
-        const uint16_t c1  = rgbf(r + 0.5f / 31, g + 0.5f / 63, b + 0.5f / 31);
-        uint16_t*      row = fb + y * DEMO_W;
-        for (int x = 0; x < DEMO_W; x++) row[x] = ((x ^ y) & 1) ? c1 : c0;
+        const uint32_t c0   = rgbf(r, g, b);
+        const uint32_t c1   = rgbf(r + 0.5f / 31, g + 0.5f / 63, b + 0.5f / 31);
+        const uint32_t pair = (y & 1) ? (c1 | c0 << 16) : (c0 | c1 << 16);  // little endian: x even first
+        uint32_t*      row  = (uint32_t*)(fb + y * DEMO_W);
+        for (int x = 0; x < DEMO_W / 2; x++) row[x] = pair;
     }
     // Stars
     const float star_k = smooth(0.45f, 0.9f, night);

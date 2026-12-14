@@ -31,6 +31,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
 #include "tpk_crashlog.h"
@@ -104,6 +105,35 @@ static bool autorun_read(char* what, size_t size, unsigned* seconds) {
     return ok && what[0] != '\0';
 }
 #endif
+
+// The right half of the 3D scene draws on core 1 while core 0 draws the left
+static TaskHandle_t      worker_task;
+static SemaphoreHandle_t worker_done;
+static void (*volatile worker_fn)(void);
+
+static void worker_loop(void* arg) {
+    (void)arg;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        worker_fn();
+        xSemaphoreGive(worker_done);
+    }
+}
+
+static void worker_start(void (*fn)(void)) {
+    worker_fn = fn;
+    xTaskNotifyGive(worker_task);
+}
+
+static void worker_join(void) {
+    xSemaphoreTake(worker_done, portMAX_DELAY);
+}
+
+static bool worker_init(void) {
+    worker_done = xSemaphoreCreateBinary();
+    return worker_done != NULL &&
+           xTaskCreatePinnedToCore(worker_loop, "render1", 6144, NULL, 5, &worker_task, 1) == pdPASS;
+}
 
 static uint64_t clock_us(void) {
     return (uint64_t)esp_timer_get_time();
@@ -217,8 +247,8 @@ void app_main(void) {
     const esp_app_desc_t* app = esp_app_get_description();
     char                  elf[17];
     esp_app_get_elf_sha256(elf, sizeof(elf));
-    ESP_LOGI(TAG, "PonyCamp demo 2027 %s, ELF %s, %dx%d, z-buffer %d", app->version, elf, DEMO_W, DEMO_H,
-             DEMO_ZBUFFER);
+    ESP_LOGI(TAG, "PonyCamp demo 2027 %s, ELF %s, %dx%d, z-buffer %d, main on core %d", app->version, elf,
+             DEMO_W, DEMO_H, DEMO_ZBUFFER, xPortGetCoreID());
 
     tpk_crashlog_report();
     tpk_crashlog_report_stall();
@@ -261,6 +291,11 @@ void app_main(void) {
     }
     bench_init(&scene);
     demo_set_clock(clock_us);
+    if (worker_init()) {
+        render_set_worker(worker_start, worker_join);
+    } else {
+        ESP_LOGW(TAG, "No render task on core 1: one core draws");
+    }
     if (demo_init(&scene) != 0) {
         ESP_LOGE(TAG, "No memory for the procedural meshes");
         leave();

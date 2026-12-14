@@ -4,13 +4,14 @@
 // Desktop build of the demo: the same C code as on the badge, in an SDL2
 // window at twice the size (the badge's PPA scales the same way).
 //
-//   ponycamp [blob] [--copies N] [--shot out.ppm --at MS] [--bench FRAMES] [--mesh N]
+//   ponycamp [blob] [--copies N] [--shot out.ppm --at MS] [--bench FRAMES] [--mesh N] [--one-core]
 //
 // Keys: 0 the show, 1-9 the bench with that many copies, Esc quits. --shot renders one frame at MS and writes it
 // as a PPM, without a window. --bench renders FRAMES frames at 1, 2 and 4
 // copies without a window and prints the render time (the badge's bench).
 
 #include <SDL2/SDL.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,6 +48,19 @@ static int write_ppm(const char* path, const uint16_t* fb) {
     return 0;
 }
 
+// The second band on a thread of its own, as core 1 on the badge
+static pthread_t worker;
+static void*     worker_run(void* fn) {
+    ((void (*)(void))fn)();
+    return NULL;
+}
+static void worker_start(void (*fn)(void)) {
+    pthread_create(&worker, NULL, worker_run, (void*)fn);
+}
+static void worker_join(void) {
+    pthread_join(worker, NULL);
+}
+
 static uint64_t clock_us(void) {
     return SDL_GetPerformanceCounter() * 1000000 / SDL_GetPerformanceFrequency();
 }
@@ -58,6 +72,7 @@ int main(int argc, char** argv) {
     int         copies    = 0;  // 0: the show; N: the bench with N copies
     int         bench     = 0;
     int         mesh      = 0;
+    int         one_core  = 0;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--copies") == 0 && i + 1 < argc) {
             copies = atoi(argv[++i]);
@@ -67,6 +82,8 @@ int main(int argc, char** argv) {
             mesh = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--bench") == 0 && i + 1 < argc) {
             bench = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--one-core") == 0) {
+            one_core = 1;
         } else if (strcmp(argv[i], "--at") == 0 && i + 1 < argc) {
             at = (uint32_t)atoi(argv[++i]);
         } else {
@@ -87,6 +104,7 @@ int main(int argc, char** argv) {
     }
     bench_init(&scene);
     demo_set_clock(clock_us);
+    if (!one_core) render_set_worker(worker_start, worker_join);
     bench_set_mesh(mesh);
     if (copies > 0) bench_set_copies(copies);
     if (demo_init(&scene) != 0) {

@@ -57,4 +57,10 @@ void render_particles(uint16_t* fb, const render_particle_t* parts, int count);
 // when it is behind the camera.
 int      render_project(const float p[3], int* x, int* y, int32_t* depth);
 uint32_t render_pixels_drawn(void);
-uint32_t render_triangles_drawn(void);
+uint32_t render_triangles_drawn(void);  // counted once per band it reaches
+uint32_t render_band_pixels(int band);
+
+// The left and right halves draw at the same time when the platform gives a
+// worker on the other core: start(fn) runs fn there, join() waits for it.
+// Without one they draw one after the other.
+void render_set_worker(void (*start)(void (*fn)(void)), void (*join)(void));
