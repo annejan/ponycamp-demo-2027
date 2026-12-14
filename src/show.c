@@ -62,8 +62,8 @@ static float mixf(float a, float b, float t) {
 static int32_t metres(float m) {
     return (int32_t)lroundf(m * 512.0f);
 }
-static int32_t turns(float degrees) {
-    return (int32_t)lroundf(degrees * 512.0f / 360.0f);
+static float turns(float degrees) {
+    return degrees * 512.0f / 360.0f;
 }
 
 static render_obj_t* add(const demo_mesh_t* m, float x, float y, float z, float yaw, float scale) {
@@ -615,7 +615,7 @@ void demo_render(uint16_t* fb, uint32_t t_ms) {
     const float  yaw   = -atan2f(dx, dz);
     const float  pitch = atan2f(dy, sqrtf(dx * dx + dz * dz));
     render_cam_t cam   = {{metres(pos[0]), metres(pos[1]), metres(pos[2])},
-                          {(int32_t)lroundf(pitch * 512 / (2 * PI)), (int32_t)lroundf(yaw * 512 / (2 * PI)), 0},
+                          {pitch * 512 / (2 * PI), yaw * 512 / (2 * PI), 0},
                           512};
     render_camera(&cam);
     render_set_background(sky_paint);

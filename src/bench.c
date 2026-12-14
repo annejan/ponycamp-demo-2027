@@ -69,7 +69,7 @@ void bench_render(uint16_t* out, uint32_t t_ms) {
         o->pos[1]       = ((rows - 1) - 2 * r) * dy / 2 - m->size[1] / 2;  // meshes stand on y = 0
         o->pos[2]       = 0;
         o->rot[0] = o->rot[2] = 0;
-        o->rot[1]             = (int32_t)((t_ms * 512 / 4000 + i * 512 / 7) % 512);  // a turn in 4 s
+        o->rot[1]             = (float)((t_ms * 512 / 4000 + i * 512 / 7) % 512);  // a turn in 4 s
         o->scale              = 512;
         o->emissive           = 1;  // no light: the cost of build 1
         o->two_sided          = 0;

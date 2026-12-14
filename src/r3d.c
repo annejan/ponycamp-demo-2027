@@ -172,7 +172,7 @@ static int init(void) {
 
 // small3dlib's S3L_makeRotationMatrixZXY in floats: out = A * in, A[out][in],
 // angles in 512 to a turn
-static void rotation(const int32_t rot[3], float A[3][3]) {
+static void rotation(const float rot[3], float A[3][3]) {
     const float bx = -rot[0] * (2 * PI_F / 512), by = -rot[1] * (2 * PI_F / 512), bz = -rot[2] * (2 * PI_F / 512);
     const float sx = sinf(bx), sy = sinf(by), sz = sinf(bz), cx = cosf(bx), cy = cosf(by), cz = cosf(bz);
     A[0][0] = cy * cz + sy * sx * sz;

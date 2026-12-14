@@ -17,7 +17,7 @@
 typedef struct {
     const demo_mesh_t* mesh;
     int32_t            pos[3];
-    int32_t            rot[3];  // x pitch, y yaw, z roll
+    float              rot[3];  // x pitch, y yaw, z roll; 512 = a turn, not rounded
     int32_t            scale;   // 512 = as converted
     uint8_t            emissive;
     uint8_t            two_sided;
@@ -25,7 +25,7 @@ typedef struct {
 
 typedef struct {
     int32_t pos[3];
-    int32_t rot[3];
+    float   rot[3];  // 512 = a turn, not rounded: whole steps of 0.7 degrees jerk a slow pan
     int32_t focal;  // 512 = 90 degrees across
 } render_cam_t;
 
