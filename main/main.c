@@ -1,0 +1,318 @@
+// SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+// SPDX-License-Identifier: MIT
+//
+// PonyCamp demo 2027 on the Tanmatsu: the badge side of src/demo.c.
+//
+// The start follows tanmatsu-port-kit's example: crash record, SD log, build
+// stamp. Then the scene blob from /sd/ponycamp/pauw.bin goes to PSRAM and
+// the demo draws 400x240 pictures, which tpk_display scales to the panel.
+//
+// The first milestone is a measurement: every frame's render time goes to
+// the SD log, 16 to a line, and a summary per number of copies.
+//
+// /sd/ponycamp/autorun.txt (debug builds): line 1 "bench", line 2 the
+// seconds for each of 1, 2 and 4 copies. The run then leaves by itself.
+// Without it: keys 1 to 9 set the copies, Esc leaves.
+
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#include "bsp/device.h"
+#include "bsp/display.h"
+#include "bsp/input.h"
+#include "bsp/power.h"
+#include "bsp/storage.h"
+#include "demo.h"
+#include "esp_app_desc.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "nvs_flash.h"
+#include "tpk_crashlog.h"
+#include "tpk_display.h"
+#include "tpk_sdlog.h"
+
+static char const TAG[] = "ponycamp";
+
+#define SD_ROOT  "/sd"
+#define DATA_DIR SD_ROOT "/ponycamp"
+#define BLOB     DATA_DIR "/pauw.bin"
+
+static demo_scene_t scene;
+
+static esp_err_t mount_sd_card(void) {
+    esp_err_t err = ESP_FAIL;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        err = bsp_storage_mount(BSP_STORAGE_TYPE_SDCARD, SD_ROOT);
+        if (err == ESP_OK) {
+            return ESP_OK;
+        }
+        ESP_LOGW(TAG, "SD mount attempt %d failed: %s", attempt + 1, esp_err_to_name(err));
+        vTaskDelay(pdMS_TO_TICKS(300));
+    }
+    return err;
+}
+
+static void leave(void) {
+    tpk_crashlog_pause(true);
+    ESP_LOGI(TAG, "Leaving");
+    tpk_sdlog_flush();
+    if (!tpk_display_present_wait_ms(500)) {
+        ESP_LOGW(TAG, "The last picture did not finish in 500 ms");
+    }
+    ESP_LOGI(TAG, "To the launcher");
+    tpk_sdlog_flush();
+    tpk_sdlog_stop();
+    bsp_device_restart_to_launcher();
+}
+
+static uint8_t* read_blob(const char* path, size_t* size) {
+    FILE* f = fopen(path, "rb");
+    if (f == NULL) {
+        return NULL;
+    }
+    fseek(f, 0, SEEK_END);
+    *size = (size_t)ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t* data = heap_caps_malloc(*size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (data != NULL && fread(data, 1, *size, f) != *size) {
+        heap_caps_free(data);
+        data = NULL;
+    }
+    fclose(f);
+    return data;
+}
+
+#ifndef PONYCAMP_RELEASE
+// /sd/ponycamp/autorun.txt: line 1 what to run, line 2 the seconds.
+static bool autorun_read(char* what, size_t size, unsigned* seconds) {
+    FILE* f = fopen(DATA_DIR "/autorun.txt", "r");
+    if (f == NULL) return false;
+    char line[32] = "";
+    bool ok       = fgets(what, size, f) != NULL;
+    if (ok) what[strcspn(what, "\r\n")] = '\0';
+    if (!ok || fgets(line, sizeof(line), f) == NULL || sscanf(line, "%u", seconds) != 1) *seconds = 0;
+    fclose(f);
+    remove(DATA_DIR "/autorun-done.txt");
+    rename(DATA_DIR "/autorun.txt", DATA_DIR "/autorun-done.txt");  // before the run: no crash loop
+    if (ok) ESP_LOGI(TAG, "AUTORUN start: %s, %u s", what, *seconds);
+    return ok && what[0] != '\0';
+}
+#endif
+
+// A full screen of one colour, for "no data" and the like
+static void fill(uint16_t* pic, uint16_t c) {
+    for (int i = 0; i < DEMO_W * DEMO_H; i++) pic[i] = c;
+}
+
+// Frame times of one phase (one number of copies)
+typedef struct {
+    int      copies;
+    uint32_t frames;
+    uint64_t render_us, total_us;
+    uint32_t min_us, max_us;
+    uint64_t pixels;
+    uint32_t line[16];
+    int      line_n;
+    int64_t  start_us;
+} phase_t;
+
+static void phase_begin(phase_t* p, int copies) {
+    memset(p, 0, sizeof(*p));
+    p->copies   = copies;
+    p->min_us   = UINT32_MAX;
+    p->start_us = esp_timer_get_time();
+    demo_set_copies(copies);
+}
+
+static void phase_line(phase_t* p) {
+    if (p->line_n == 0) return;
+    char  buf[16 * 7 + 16];
+    char* s = buf;
+    for (int i = 0; i < p->line_n; i++) s += sprintf(s, " %lu", (unsigned long)p->line[i]);
+    tpk_sdlog_printf("FT c%d%s\n", p->copies, buf);
+    p->line_n = 0;
+}
+
+static void phase_frame(phase_t* p, uint32_t render_us) {
+    p->frames++;
+    p->render_us += render_us;
+    p->pixels += demo_pixels_drawn();
+    if (render_us < p->min_us) p->min_us = render_us;
+    if (render_us > p->max_us) p->max_us = render_us;
+    p->line[p->line_n++] = render_us;
+    if (p->line_n == 16) phase_line(p);
+}
+
+static void phase_end(phase_t* p) {
+    phase_line(p);
+    if (p->frames == 0) return;
+    const float secs = (esp_timer_get_time() - p->start_us) / 1e6f;
+    const float avg  = (float)p->render_us / p->frames;
+    ESP_LOGI(TAG,
+             "BENCH copies %d: %lu frames in %.1f s = %.1f fps shown-loop; render avg %.2f ms (%.1f fps), min "
+             "%.2f, max %.2f; %lu triangles, %lu pixels a frame",
+             p->copies, (unsigned long)p->frames, secs, p->frames / secs, avg / 1000.0f, 1e6f / avg,
+             p->min_us / 1000.0f, p->max_us / 1000.0f, (unsigned long)(p->copies * scene.meshes[0].triangle_count),
+             (unsigned long)(p->pixels / p->frames));
+    tpk_sdlog_flush();
+}
+
+void app_main(void) {
+    const bool crashed = tpk_crashlog_pending();
+#if !CONFIG_TPK_CRASHLOG
+    if (tpk_crashlog_previous_reset_crashed()) {
+        bsp_device_restart_to_launcher();
+    }
+#endif
+
+    esp_err_t res = nvs_flash_init();
+    if (res == ESP_ERR_NVS_NO_FREE_PAGES || res == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        nvs_flash_erase();
+        nvs_flash_init();
+    }
+
+    const bsp_configuration_t bsp_configuration = {
+        .display =
+            {
+                .requested_color_format = BSP_DISPLAY_COLOR_FORMAT_16_565RGB,
+                .num_fbs                = 2,
+            },
+    };
+    res = bsp_device_initialize(&bsp_configuration);
+    if (res != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to initialize the BSP: %s", esp_err_to_name(res));
+        return;
+    }
+
+    const bool have_card = mount_sd_card() == ESP_OK;
+    if (have_card) {
+        mkdir(DATA_DIR, 0777);
+        tpk_sdlog_start(DATA_DIR "/log.txt", DATA_DIR "/log.old.txt");
+    }
+
+    const esp_app_desc_t* app = esp_app_get_description();
+    char                  elf[17];
+    esp_app_get_elf_sha256(elf, sizeof(elf));
+    ESP_LOGI(TAG, "PonyCamp demo 2027 %s, ELF %s, %dx%d, z-buffer %d", app->version, elf, DEMO_W, DEMO_H,
+             DEMO_ZBUFFER);
+
+    tpk_crashlog_report();
+    tpk_crashlog_report_stall();
+    tpk_sdlog_flush();
+    if (crashed) {
+        tpk_sdlog_stop();
+        bsp_device_restart_to_launcher();
+        return;
+    }
+    tpk_crashlog_watch();
+
+    uint16_t* pictures[3];
+    for (int i = 0; i < 3; i++) {
+        pictures[i] = tpk_display_alloc_buffer(DEMO_W, DEMO_H);
+        if (pictures[i] == NULL) {
+            ESP_LOGE(TAG, "No memory for the pictures");
+            leave();
+        }
+    }
+    if (tpk_display_init(DEMO_W, DEMO_H) != ESP_OK) {
+        ESP_LOGE(TAG, "The display did not start");
+        leave();
+    }
+
+    // The scene: no data is a red screen for 3 s and a line in the log
+    size_t   size = 0;
+    uint8_t* blob = have_card ? read_blob(BLOB, &size) : NULL;
+    if (blob == NULL || demo_scene_load(&scene, blob, size) != 0) {
+        ESP_LOGE(TAG, "No scene: %s %s", BLOB, blob == NULL ? "not found" : demo_error());
+        fill(pictures[0], 0xF800);
+        tpk_display_present(pictures[0]);
+        tpk_sdlog_flush();
+        vTaskDelay(pdMS_TO_TICKS(3000));
+        leave();
+    }
+    for (uint32_t i = 0; i < scene.mesh_count; i++) {
+        const demo_mesh_t* m = &scene.meshes[i];
+        ESP_LOGI(TAG, "%s: %lu vertices, %lu triangles, texture %lux%lu", m->name, (unsigned long)m->vertex_count,
+                 (unsigned long)m->triangle_count, (unsigned long)m->tex_w, (unsigned long)m->tex_h);
+    }
+    demo_init(&scene);
+
+    // The bench: 1, 2 and 4 copies, `bench_s` seconds each
+    unsigned bench_s = 0;
+#ifndef PONYCAMP_RELEASE
+    char what[32];
+    if (have_card && autorun_read(what, sizeof(what), &bench_s) && strcmp(what, "bench") != 0) {
+        ESP_LOGW(TAG, "AUTORUN: unknown '%s'", what);
+        bench_s = 0;
+    }
+#endif
+    static const int bench_copies[] = {1, 2, 4};
+    int              bench_step     = 0;
+
+    QueueHandle_t input = NULL;
+    bsp_input_get_queue(&input);
+    ESP_LOGI(TAG, "Internal %u free, PSRAM %u free", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    tpk_sdlog_flush();
+
+    phase_t       phase;
+    const int64_t start_us = esp_timer_get_time();
+    phase_begin(&phase, bench_s ? bench_copies[0] : 1);
+    unsigned frame = 0;
+
+    for (;;) {
+        bsp_input_event_t event;
+        while (input != NULL && xQueueReceive(input, &event, 0) == pdTRUE) {
+            if (event.type == INPUT_EVENT_TYPE_ACTION && event.args_action.type == BSP_INPUT_ACTION_TYPE_POWER_BUTTON &&
+                event.args_action.state) {
+                phase_end(&phase);
+                leave();
+            }
+            if (event.type == INPUT_EVENT_TYPE_NAVIGATION && event.args_navigation.state &&
+                event.args_navigation.key == BSP_INPUT_NAVIGATION_KEY_ESC) {
+                phase_end(&phase);
+                leave();
+            }
+            if (event.type == INPUT_EVENT_TYPE_KEYBOARD && event.args_keyboard.ascii >= '1' &&
+                event.args_keyboard.ascii <= '9') {
+                phase_end(&phase);
+                phase_begin(&phase, event.args_keyboard.ascii - '0');
+            }
+        }
+        tpk_crashlog_progress();
+
+        if (bench_s && esp_timer_get_time() - phase.start_us >= (int64_t)bench_s * 1000000) {
+            phase_end(&phase);
+            if (++bench_step == (int)(sizeof(bench_copies) / sizeof(bench_copies[0]))) {
+                ESP_LOGI(TAG, "AUTORUN done");
+                leave();
+            }
+            phase_begin(&phase, bench_copies[bench_step]);
+        }
+
+        uint16_t* pic = NULL;
+        for (int i = 0; i < 3 && pic == NULL; i++) {
+            uint16_t* candidate = pictures[(frame + i) % 3];
+            if (!tpk_display_picture_busy(candidate)) {
+                pic = candidate;
+            }
+        }
+        if (pic == NULL) {
+            tpk_display_present_wait();
+            continue;
+        }
+        const int64_t t0 = esp_timer_get_time();
+        demo_render(pic, (uint32_t)((t0 - start_us) / 1000));
+        const uint32_t render_us = (uint32_t)(esp_timer_get_time() - t0);
+        tpk_display_present_async(pic);
+        phase_frame(&phase, render_us);
+        frame++;
+        if ((frame & 63) == 0) {
+            vTaskDelay(1);  // let the idle task and the log writer run
+        }
+    }
+}

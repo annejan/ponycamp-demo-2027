@@ -1,0 +1,9 @@
+build/
+managed_components/
+sdkconfig_tanmatsu
+sdkconfig_tanmatsu-release
+dependencies.lock
+desktop/ponycamp
+data/
+.IDF_PATH
+badgelink/

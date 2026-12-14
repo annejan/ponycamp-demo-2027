@@ -1,0 +1,6 @@
+[submodule "third_party/small3dlib"]
+	path = third_party/small3dlib
+	url = https://gitlab.com/drummyfish/small3dlib
+[submodule "port-kit"]
+	path = port-kit
+	url = https://github.com/annejan/tanmatsu-port-kit

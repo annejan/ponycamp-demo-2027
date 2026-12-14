@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+# SPDX-License-Identifier: MIT
+idf_component_register(
+	SRCS
+		"main.c"
+		"../src/demo.c"
+		"../src/scene.c"
+	PRIV_REQUIRES
+		esp_app_format
+		esp_timer
+		fatfs
+		nvs_flash
+		badge-bsp
+		tpk_badge_hid
+		tpk_display
+		tpk_sdlog
+		tpk_crashlog
+	INCLUDE_DIRS
+		"."
+		"../src"
+		"../third_party/small3dlib"
+)
+# small3dlib leaves many locals and parameters unused
+target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-unused-variable -Wno-unused-function -Wno-unused-but-set-variable)
