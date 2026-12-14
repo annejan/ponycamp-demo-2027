@@ -194,6 +194,13 @@ then `./desktop/ponycamp` (keys 1-9 copies) or `--bench 600`, or
 
 ## Badge protocol
 
+- The night of 14 to 15 December (the broker, from the human): work on
+  without the human, questions into NOTES.md; one test per claim of at most
+  10 minutes, a timed exit, volume 15, badge_recover with our ELF if the app
+  still runs, release in BadgeLink mode. The camera sees the whole screen:
+  badge_look with exposure 140, timed from app_start. No pushes, and no
+  Martin .glb in git, until the human says so.
+
 - Claim with `badge_claim`, `sd_folders: ["/sd/ponycamp"]`. Ask the
   sessions that hold or wait for it first (8 peers on 2026-12-14).
 - Unattended bench: upload `autorun.txt` (`bench`, then seconds per

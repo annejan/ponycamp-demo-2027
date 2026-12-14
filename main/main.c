@@ -420,7 +420,7 @@ void app_main(void) {
         if (xTaskCreatePinnedToCore(music_task, "music", 4096, NULL, 4, NULL, 0) == pdPASS &&
             tpk_audio_start(music_fill) == ESP_OK) {
             audio_on = true;
-            tpk_audio_set_volume(60);
+            tpk_audio_set_volume(15);  // the night: the broker asks for 15
         }
         ESP_LOGI(TAG, "Music: %lu ms a loop, %s", (unsigned long)music_length_ms(), audio_on ? "playing" : "no audio");
     } else {
