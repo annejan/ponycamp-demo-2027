@@ -25,6 +25,7 @@
 #include "bsp/power.h"
 #include "bsp/storage.h"
 #include "demo.h"
+#include "ppa_overlay.h"
 #include "render.h"
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
@@ -155,10 +156,14 @@ typedef struct {
     uint32_t line[16];
     int      line_n;
     int64_t  start_us;
+    tpk_display_stats_t display0;  // last: phase_begin keeps it
 } phase_t;
 
 static void phase_begin(phase_t* p, int copies) {
-    memset(p, 0, sizeof(*p));
+    uint32_t us, items, failed;
+    ppa_overlay_take_stats(&us, &items, &failed);
+    tpk_display_get_stats(&p->display0);
+    memset(p, 0, sizeof(*p) - sizeof(p->display0));
     p->copies   = copies;
     p->min_us   = UINT32_MAX;
     p->start_us = esp_timer_get_time();
@@ -208,6 +213,14 @@ static void phase_end(phase_t* p) {
                  p->sky / 1000.0f / p->frames, p->scene / 1000.0f / p->frames,
                  p->particles / 1000.0f / p->frames, p->text / 1000.0f / p->frames);
     }
+    tpk_display_stats_t d;
+    tpk_display_get_stats(&d);
+    uint32_t us, items, failed;
+    ppa_overlay_take_stats(&us, &items, &failed);
+    const uint32_t shown = d.presented - p->display0.presented;
+    ESP_LOGI(TAG, "BENCH panel: %lu shown = %.1f fps, %lu replaced; overlay %.2f ms a shown frame, %lu items, %lu PPA failures",
+             (unsigned long)shown, shown / secs, (unsigned long)(d.replaced - p->display0.replaced),
+             shown ? us / 1000.0f / shown : 0.0f, (unsigned long)items, (unsigned long)failed);
     tpk_sdlog_flush();
 }
 
@@ -296,9 +309,18 @@ void app_main(void) {
     } else {
         ESP_LOGW(TAG, "No render task on core 1: one core draws");
     }
+    const bool overlay = ppa_overlay_init();  // before demo_init: its text pictures go where the PPA reads
     if (demo_init(&scene) != 0) {
         ESP_LOGE(TAG, "No memory for the procedural meshes");
         leave();
+    }
+    if (overlay) {
+        size_t   logo_size = 0;
+        uint8_t* logo_blob = read_blob(DATA_DIR "/defeest.ov", &logo_size);
+        demo_set_logo(overlay_image_load(logo_blob, (uint32_t)logo_size));
+        ESP_LOGI(TAG, "Overlay on the PPA; deFEEST logo %s", logo_blob ? "loaded" : "missing");
+        heap_caps_free(logo_blob);
+        tpk_display_set_overlay(ppa_overlay_draw, NULL);
     }
     ESP_LOGI(TAG, "%lu meshes", (unsigned long)scene.mesh_count);
 
@@ -377,6 +399,11 @@ void app_main(void) {
             bench_render(pic, t_ms);
         } else {
             demo_render(pic, t_ms);
+        }
+        ov_frame_t* ov = ppa_overlay_frame(pic);
+        if (ov != NULL) {
+            ov->count = 0;
+            if (phase.copies == 0) demo_overlay(ov, t_ms);
         }
         const uint32_t render_us = (uint32_t)(esp_timer_get_time() - t0);
         tpk_display_present_async(pic);

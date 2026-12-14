@@ -8,12 +8,19 @@
 
 #include "demo.h"
 #include "font_big.h"
+#include "font_big_hi.h"
 #include "font_small.h"
+#include "font_small_hi.h"
 
 const text_font_t font_big   = {font_big_data_alpha, font_big_data_glyphs, FONT_BIG_DATA_HEIGHT,
                                 FONT_BIG_DATA_ASCENT};
 const text_font_t font_small = {font_small_data_alpha, font_small_data_glyphs, FONT_SMALL_DATA_HEIGHT,
                                 FONT_SMALL_DATA_ASCENT};
+
+const text_font_t font_big_hi   = {font_big_hi_data_alpha, font_big_hi_data_glyphs, FONT_BIG_HI_DATA_HEIGHT,
+                                   FONT_BIG_HI_DATA_ASCENT};
+const text_font_t font_small_hi = {font_small_hi_data_alpha, font_small_hi_data_glyphs,
+                                   FONT_SMALL_HI_DATA_HEIGHT, FONT_SMALL_HI_DATA_ASCENT};
 
 // A small sine table: 64 steps, -64..64
 static const int8_t wave_table[64] = {

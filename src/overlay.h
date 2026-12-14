@@ -1,0 +1,63 @@
+// SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+// SPDX-License-Identifier: MIT
+//
+// High resolution over low resolution: the 3D scene is DEMO_W x DEMO_H,
+// scaled up to the panel; text, the logo and sprites are drawn over it at
+// the panel's own OV_W x OV_H. On the badge the PPA scales, rotates, mirrors
+// and blends each item (main/ppa_overlay.c); on the desktop
+// overlay_composite() does the same in software.
+
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "text.h"
+
+#define OV_W         800
+#define OV_H         480
+#define OV_MAX_ITEMS 16
+
+// ARGB8888, 0xAARRGGBB per pixel, rows of w, landscape. Allocate with
+// overlay_image_alloc: the PPA reads it as-is.
+typedef struct {
+    uint32_t* argb;
+    uint16_t  w, h;
+} ov_image_t;
+
+// One picture on the panel: `img` scaled to w x h (at most 16 times, in
+// steps of 1/16 on the badge) with its top left at x, y, mirrored left to
+// right if `mirror`, its alpha times `alpha` (255: as drawn). The whole of
+// it must be on the panel.
+typedef struct {
+    const ov_image_t* img;
+    int16_t           x, y;
+    uint16_t          w, h;
+    uint8_t           alpha;
+    bool              mirror;
+} ov_item_t;
+
+typedef struct ov_frame_s {
+    int       count;
+    ov_item_t items[OV_MAX_ITEMS];
+} ov_frame_t;
+
+// Adds an item, clipped to the panel by moving it inside; false when full.
+bool overlay_add(ov_frame_t* f, const ov_image_t* img, int x, int y, int w, int h, int alpha, bool mirror);
+
+// The size the PPA gives `n` pixels scaled by `scale` (steps of 1/16).
+int overlay_scaled(int n, float scale);
+
+ov_image_t* overlay_image_alloc(int w, int h);
+// "OV32" blob from tools/img2ov.py; NULL when it is not one.
+ov_image_t* overlay_image_load(const uint8_t* blob, uint32_t size);
+// `s` in `colour` (0xRRGGBB) with a dark shadow `shadow` pixels down right.
+ov_image_t* overlay_text(const text_font_t* font, const char* s, uint32_t colour, int shadow);
+
+// Software path: `scene` (DEMO_W x DEMO_H) scaled to OV_W x OV_H into `out`,
+// then the items over it.
+void overlay_composite(const uint16_t* scene, const ov_frame_t* f, uint16_t* out);
+
+// The platform hands out memory the PPA can read: 128-byte aligned, in
+// PSRAM on the badge. NULL: plain malloc.
+void overlay_set_alloc(void* (*alloc)(uint32_t bytes));

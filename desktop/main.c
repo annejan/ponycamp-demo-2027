@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "demo.h"
+#include "overlay.h"
 #include "render.h"
 
 static uint8_t* read_file(const char* path, size_t* size) {
@@ -37,8 +38,8 @@ static uint8_t* read_file(const char* path, size_t* size) {
 static int write_ppm(const char* path, const uint16_t* fb) {
     FILE* f = fopen(path, "wb");
     if (f == NULL) return -1;
-    fprintf(f, "P6\n%d %d\n255\n", DEMO_W, DEMO_H);
-    for (int i = 0; i < DEMO_W * DEMO_H; i++) {
+    fprintf(f, "P6\n%d %d\n255\n", OV_W, OV_H);
+    for (int i = 0; i < OV_W * OV_H; i++) {
         const uint16_t c      = fb[i];
         const uint8_t  rgb[3] = {(uint8_t)((c >> 11) * 255 / 31), (uint8_t)(((c >> 5) & 63) * 255 / 63),
                                  (uint8_t)((c & 31) * 255 / 31)};
@@ -111,22 +112,40 @@ int main(int argc, char** argv) {
         fprintf(stderr, "demo_init failed\n");
         return 1;
     }
+    {
+        // The deFEEST logo for the overlay, next to the scene: data/defeest.ov
+        char        path[512];
+        const char* slash = strrchr(blob_path, '/');
+        snprintf(path, sizeof(path), "%.*sdefeest.ov", slash ? (int)(slash - blob_path + 1) : 0, blob_path);
+        FILE* f = fopen(path, "rb");
+        if (f != NULL) {
+            static uint8_t buf[OV_W * OV_H * 4 + 12];
+            const size_t   n = fread(buf, 1, sizeof(buf), f);
+            fclose(f);
+            demo_set_logo(overlay_image_load(buf, (uint32_t)n));
+        }
+    }
     for (uint32_t i = 0; i < scene.mesh_count; i++) {
         const demo_mesh_t* m = &scene.meshes[i];
         printf("%s: %u vertices, %u triangles, size %d x %d x %d\n", m->name, (unsigned)m->vertex_count,
                (unsigned)m->triangle_count, m->size[0], m->size[1], m->size[2]);
     }
 
-    static uint16_t fb[DEMO_W * DEMO_H];
+    static uint16_t   fb[DEMO_W * DEMO_H];
+    static uint16_t   panel[OV_W * OV_H];
+    static ov_frame_t ov;
     if (shot != NULL) {
         if (copies > 0) {
             bench_render(fb, at);
+            ov.count = 0;
         } else {
             demo_render(fb, at);
+            demo_overlay(&ov, at);
         }
+        overlay_composite(fb, &ov, panel);
         printf("%u triangles, %u pixels drawn\n", (unsigned)render_triangles_drawn(),
                (unsigned)render_pixels_drawn());
-        return write_ppm(shot, fb) == 0 ? 0 : 1;
+        return write_ppm(shot, panel) == 0 ? 0 : 1;
     }
 
     if (bench > 0) {
@@ -171,10 +190,10 @@ int main(int argc, char** argv) {
         return 1;
     }
     SDL_Window*   win = SDL_CreateWindow("PonyCamp demo 2027", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                         DEMO_W * 2, DEMO_H * 2, 0);
+                                         OV_W, OV_H, 0);
     SDL_Renderer* ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_PRESENTVSYNC);
     SDL_Texture*  tex =
-        SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, DEMO_W, DEMO_H);
+        SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, OV_W, OV_H);
 
     const uint32_t start  = SDL_GetTicks();
     uint32_t       beat   = start;
@@ -192,14 +211,18 @@ int main(int argc, char** argv) {
             }
         }
         const uint64_t t0 = SDL_GetPerformanceCounter();
+        const uint32_t now = SDL_GetTicks() - start;
+        ov.count           = 0;
         if (copies > 0) {
-            bench_render(fb, SDL_GetTicks() - start);
+            bench_render(fb, now);
         } else {
-            demo_render(fb, SDL_GetTicks() - start);
+            demo_render(fb, now);
+            demo_overlay(&ov, now);
         }
         render += SDL_GetPerformanceCounter() - t0;
         frames++;
-        SDL_UpdateTexture(tex, NULL, fb, DEMO_W * 2);
+        overlay_composite(fb, &ov, panel);
+        SDL_UpdateTexture(tex, NULL, panel, OV_W * 2);
         SDL_RenderCopy(ren, tex, NULL, NULL);
         SDL_RenderPresent(ren);
         if (SDL_GetTicks() - beat >= 2000) {

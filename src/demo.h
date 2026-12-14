@@ -55,6 +55,11 @@ const demo_mesh_t* demo_find_mesh(const demo_scene_t* scene, const char* name);
 int      demo_init(demo_scene_t* scene);
 void     demo_render(uint16_t* fb, uint32_t t_ms);  // fb: DEMO_W x DEMO_H RGB565
 uint32_t demo_length_ms(void);
+// The overlay of the frame at t_ms, at OV_W x OV_H (src/overlay.h)
+struct ov_frame_s;
+void demo_overlay(struct ov_frame_s* f, uint32_t t_ms);
+// The deFEEST logo for the overlay (an ov_image_t), or NULL
+void demo_set_logo(const void* img);
 
 // Time of each stage of the last demo_render, in microseconds, measured with
 // the clock the platform gives demo_set_clock (none: all zero).

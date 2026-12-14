@@ -11,6 +11,8 @@ idf_component_register(
 		"../src/proc.c"
 		"../src/show.c"
 		"../src/text.c"
+		"../src/overlay.c"
+		"ppa_overlay.c"
 	PRIV_REQUIRES
 		esp_app_format
 		esp_timer
@@ -19,6 +21,7 @@ idf_component_register(
 		badge-bsp
 		tpk_badge_hid
 		tpk_display
+		esp_driver_ppa
 		tpk_sdlog
 		tpk_crashlog
 	INCLUDE_DIRS

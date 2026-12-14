@@ -20,7 +20,8 @@ typedef struct {
     int                 height, ascent;
 } text_font_t;
 
-extern const text_font_t font_big, font_small;
+extern const text_font_t font_big, font_small;  // for the 400x240 scene
+extern const text_font_t font_big_hi, font_small_hi;  // for the 800x480 overlay
 
 int text_width(const text_font_t* font, const char* s);
 // Draws `s` with its top left at x, y; `opacity` 0..256 scales the alpha.

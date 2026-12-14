@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "demo.h"
+#include "overlay.h"
 #include "proc.h"
 #include "render.h"
 #include "text.h"
@@ -21,7 +22,7 @@ static render_obj_t        objs[RENDER_MAX_OBJECTS];
 static int                 nobj;
 
 static const demo_mesh_t *m_ground, *m_mesa[3], *m_tent[3], *m_tipi, *m_poles, *m_log, *m_stone, *m_coals,
-    *m_cactus, *m_corral, *m_hay, *m_tumble, *m_sign, *m_pony, *m_caravan, *m_defeest;
+    *m_cactus, *m_corral, *m_hay, *m_tumble, *m_sign, *m_pony, *m_caravan;
 
 static uint64_t (*clock_us)(void);
 static demo_stages_t stages;
@@ -45,6 +46,8 @@ uint32_t demo_length_ms(void) {
 static float clampf(float v, float lo, float hi) {
     return v < lo ? lo : v > hi ? hi : v;
 }
+static void overlay_init(void);
+
 static float smooth(float e0, float e1, float x) {
     const float t = clampf((x - e0) / (e1 - e0), 0, 1);
     return t * t * (3 - 2 * t);
@@ -90,6 +93,7 @@ static float fit_length(const demo_mesh_t* m, float length) {
 
 int demo_init(demo_scene_t* s) {
     scene = s;
+    overlay_init();
     if (proc_build(s) != 0) return -1;
     m_ground   = demo_find_mesh(s, "ground");
     m_mesa[0]  = demo_find_mesh(s, "mesa1");
@@ -110,26 +114,6 @@ int demo_init(demo_scene_t* s) {
     m_sign     = demo_find_mesh(s, "sign");
     m_pony     = demo_find_mesh(s, "paard");
     m_caravan  = demo_find_mesh(s, "caravan");
-    m_defeest  = demo_find_mesh(s, "defeest");
-    if (m_defeest != NULL) {
-        // Its rim, oval and letters lie close together in depth (the letters
-        // 0.09 m before the oval at the size shown); the 8-bit z-buffer
-        // (1/8 m steps) mixes them up. Put each part's two faces at a depth
-        // of its own: rim, oval, letters, from the middle out. The parts are
-        // the cells of its palette (tools/glb2blob.py): 0 oval, 1 rim,
-        // 2 letters.
-        static const int32_t layer[3] = {900, 300, 1500};
-        demo_mesh_t*         d        = (demo_mesh_t*)m_defeest;
-        for (uint32_t v = 0; v < d->vertex_count; v++) {
-            const int32_t u    = d->uvs[v * 2] * 128 / 512 / 32;
-            const int32_t w    = d->uvs[v * 2 + 1] * 128 / 512 / 32;
-            const int32_t cell = u + 4 * w;
-            int32_t*      z    = &d->vertices[v * 3 + 2];
-            if (cell < 3) *z = *z >= 0 ? layer[cell] : -layer[cell];
-        }
-        d->size[2] = 2 * 1500;
-        if (demo_mesh_prepare(d) != 0) return -1;
-    }
     return 0;
 }
 
@@ -316,42 +300,76 @@ static int fire_particles(float t, float strength) {
     return n;
 }
 
-// ---------------------------------------------------------------- text
+// ---------------------------------------------------------------- overlay
+// Text and the deFEEST logo at the panel's 800x480, over the scene
 
 typedef struct {
     float              start, end;  // seconds
     const text_font_t* font;
     const char*        text;
-    int                y, wave;
-    uint16_t           colour;
+    int                y;  // top, in overlay pixels
+    uint32_t           colour;
 } cue_t;
 
-#define GOLD  0xFEA0
-#define CREAM 0xFFB6
+#define GOLD  0xFFD200
+#define CREAM 0xFFF4B0
 static const cue_t cues[] = {
-    {2.0f, 9.5f, &font_big, "PonyCamp", 26, 3, GOLD},
-    {3.0f, 9.5f, &font_big, "2027", 70, 3, CREAM},
-    {11.5f, 18.0f, &font_small, "rides again", 128, 0, CREAM},  // under the deFEEST sign
-    {19.0f, 26.5f, &font_big, "Country", 30, 2, GOLD},
-    {20.0f, 26.5f, &font_big, "& Western", 72, 2, GOLD},
-    {27.5f, 35.0f, &font_big, "12 - 15", 30, 2, CREAM},
-    {28.5f, 35.0f, &font_big, "August 2027", 74, 2, GOLD},
-    {36.0f, 43.0f, &font_small, "Ponies - tents - campfire", 190, 0, CREAM},
-    {44.0f, 50.5f, &font_small, "Saddle up, partner!", 200, 0, GOLD},
-    {51.0f, 58.5f, &font_big, "PonyCamp 2027", 40, 2, GOLD},
-    {52.0f, 58.5f, &font_small, "12 - 15 August", 88, 0, CREAM},
+    {2.0f, 9.5f, &font_big_hi, "PonyCamp", 50, GOLD},
+    {3.0f, 9.5f, &font_big_hi, "2027", 140, CREAM},
+    {12.5f, 18.0f, &font_small_hi, "rides again", 225, CREAM},  // under the deFEEST logo
+    {19.0f, 26.5f, &font_big_hi, "Country", 60, GOLD},
+    {20.0f, 26.5f, &font_big_hi, "& Western", 144, GOLD},
+    {27.5f, 35.0f, &font_big_hi, "12 - 15", 60, CREAM},
+    {28.5f, 35.0f, &font_big_hi, "August 2027", 148, GOLD},
+    {36.0f, 43.0f, &font_small_hi, "Ponies - tents - campfire", 380, CREAM},
+    {44.0f, 50.5f, &font_small_hi, "Saddle up, partner!", 400, GOLD},
+    {51.0f, 58.5f, &font_big_hi, "PonyCamp 2027", 80, GOLD},
+    {52.0f, 58.5f, &font_small_hi, "12 - 15 August", 176, CREAM},
 };
+#define CUES (sizeof(cues) / sizeof(cues[0]))
 
-static void draw_text(uint16_t* fb, float t, uint32_t t_ms) {
-    for (unsigned i = 0; i < sizeof(cues) / sizeof(cues[0]); i++) {
-        const cue_t* c = &cues[i];
-        if (t < c->start || t > c->end) continue;
+static ov_image_t*       cue_img[CUES];
+static const ov_image_t* logo;
+
+void demo_set_logo(const void* img) {
+    logo = img;
+}
+
+static void overlay_init(void) {
+    for (unsigned i = 0; i < CUES; i++) {
+        if (cue_img[i] == NULL) {
+            cue_img[i] = overlay_text(cues[i].font, cues[i].text, cues[i].colour, cues[i].font == &font_big_hi ? 5 : 3);
+        }
+    }
+}
+
+void demo_overlay(ov_frame_t* f, uint32_t t_ms) {
+    const float t = (t_ms % LENGTH) / 1000.0f;
+    f->count      = 0;
+
+    // deFEEST: spins in like a tossed coin (the PPA scales it in width and
+    // mirrors its back), lands facing us, and shrinks away
+    if (logo != NULL && t > 10.0f && t < 19.0f) {
+        const float land  = smooth(10.0f, 13.0f, t);
+        const float angle = (1.0f - land) * 5.0f * PI;  // two and a half turns, slowing down
+        const float c     = cosf(angle);
+        const float away  = smooth(17.0f, 19.0f, t);
+        const float size  = mixf(0.2f, 0.75f, smooth(10.0f, 12.0f, t)) * (1.0f - 0.8f * away);
+        const int   h     = (int)(logo->h * size);
+        const int   w     = (int)(logo->w * size * fabsf(c));
+        const int   alpha = (int)(255 * (1.0f - away));
+        overlay_add(f, logo, (OV_W - w) / 2, 50 + (int)(logo->h * 0.75f - h) / 2, w, h, alpha, c < 0.0f);
+    }
+
+    for (unsigned i = 0; i < CUES; i++) {
+        const cue_t*      c   = &cues[i];
+        const ov_image_t* img = cue_img[i];
+        if (img == NULL || t < c->start || t > c->end) continue;
         const float in  = smooth(c->start, c->start + 0.8f, t);
         const float out = 1.0f - smooth(c->end - 0.8f, c->end, t);
-        const int   op  = (int)(256 * in * out);
         // slide in from above while it fades in
-        const int y = c->y - (int)((1.0f - in) * 20);
-        text_draw_centred(fb, c->font, c->text, DEMO_W / 2, y, c->colour, op, c->wave, t_ms);
+        const int y = c->y - (int)((1.0f - in) * 40);
+        overlay_add(f, img, (OV_W - img->w) / 2, y, img->w, img->h, (int)(255 * in * out), false);
     }
 }
 
@@ -457,27 +475,11 @@ void demo_render(uint16_t* fb, uint32_t t_ms) {
     }
 
     t0 = now();
-    // deFEEST: a neon sign that rises in front of the camera, turns to face
-    // us, and sinks again. Within 32 m: further, the 8-bit z-buffer gives
-    // all its layers the same depth.
-    const float rise = smooth(9.5f, 12.5f, t) * (1.0f - smooth(17.5f, 19.5f, t));
-    if (m_defeest != NULL && rise > 0.0f) {
-        const float fl = sqrtf(dx * dx + dz * dz);
-        const float fx = dx / fl, fz = dz / fl;  // ahead, level
-        const float   sc = fit_length(m_defeest, 11.0f);
-        render_obj_t* d  = add(m_defeest, pos[0] + fx * 13.0f, pos[1] + mixf(-6.0f, 0.9f, rise), pos[2] + fz * 13.0f,
-                               -yaw * 180 / PI, sc);
-        d->rot[1] += turns(180.0f * (1.0f - smooth(9.5f, 13.0f, t)) + 5.0f * sinf(t * 0.9f));
-        d->emissive  = 1;
-        d->two_sided = 1;
-    }
-
     render_frame(fb, objs, nobj, &light);
     t1           = now();
     stages.scene = (uint32_t)(t1 - t0);
     render_particles(fb, parts, fire_particles(t, fire));
     t0               = now();
     stages.particles = (uint32_t)(t0 - t1);
-    draw_text(fb, t, t_ms);
-    stages.text = (uint32_t)(now() - t0);
+    stages.text      = 0;  // the overlay draws the text: demo_overlay
 }
