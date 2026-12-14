@@ -254,6 +254,24 @@ The arc, after Martin's camping SHOWBOOK (our own code, his ideas):
 Open for the human: the anthem itself (when the GPU is free); the credits
 names (Martin's showbook has ANUS | KLOOT | CINDER).
 
+### The pony field (2026-12-15)
+
+The human: "make it about us deFEEST members camping in the pony field like
+every year . . roasting chickens . . seeing the goats and peacocks and horses
+and having fun". Then: "dunno about roast chicken images" (no chicken on
+screen; it stays in the song's words), "no uploading" and "make it its own
+. . the uploading is from rythm of the badge" (the build stokes the fire).
+
+- The desert is now a meadow (tex_grass) with a row of poplars and oaks
+  (proc.c); the mesas and cacti are built but not drawn.
+- Five campers in cowboy hats around the fire, one by the corral; three
+  goats at the hay; Martin's peacock (pauw) twice strutting, once on the hay.
+- A party tent behind the corral.
+- The anthem: `~/Projects/music/code/ponycamp_anthem.py` (sunA kit
+  template, hi-nrg 128 bpm Bm, a banjo roll; spoken lines about the field,
+  the goats, the peacocks and the chicken). Its map is the template's:
+  0 intro, 16 riff, 32 verse, 48 chorus, 64 break, 72 build, 80 chorus, 96 outro.
+
 ## Lessons for the skill
 
 - A probe or bench run that renders without presenting leaves the panel
