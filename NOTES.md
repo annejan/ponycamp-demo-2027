@@ -89,6 +89,21 @@ Render time per frame (`demo_render`, one core, 400x240, PPA to
 - AppFS was full: the human chose to delete Quake II
   (com.annejan.quake2) for room; its session was told.
 
+## Speed of the show (build 2)
+
+- The 3D scene is 88% of the frame: two cores next. Plan: two small3dlib
+  instances (the second with every external `S3L_` symbol renamed,
+  `src/s3l_rename_b.h`), each drawing one half of the screen, left and
+  right, 200x240. A band's own projection: focal length doubled, and a
+  shear in camera space (`x += 0.5 z`, matrix element `m[0][2] = ±256`,
+  an exact integer) moves its centre to the band's edge. Left and right
+  balance better than top and bottom, where the top is mostly sky.
+- The sky (a plain gradient) costs 5.84 ms on the badge and 0.07 ms on
+  the desktop (80x, against 27x for the scene): it writes all 96 000
+  pixels to PSRAM. Draw it above the horizon only, 32 bits at a time.
+- Internal RAM free at the start of the show: 65 KB (the 8-bit z-buffer
+  is 96 KB of it).
+
 ## Questions for the human
 
 ## Decisions
@@ -139,6 +154,7 @@ Render time per frame (`demo_render`, one core, 400x240, PPA to
 
 | # | commit | what | result |
 |---|---|---|---|
+| 2 | 0e303c3 | the invitation, first cut: sunset to night, 23 meshes, 1292 triangles drawn, 85 000 pixels a frame (full screen) | badge, 2026-12-14 22:29, 60 s: 14.5 fps, render 69.0 ms (55.5 to 98.5): sky 5.84, scene 61.02, particles 0.77, text 1.01. Desktop 2.36 ms. Log: `bench/2026-12-14-build2-show-log.txt`. The human: "yeah that was fun" |
 | 1 | 8429a47 | peacock bench: 1000 triangles, 1216 vertices, 128x128 texture; 1, 2, 4 copies on a grid; one core | badge, 2026-12-14 22:05, two runs, the same to 0.01 ms: see "First milestone: result". Desktop: 0.27 / 0.41 / 0.85 ms (`--bench 600`) |
 
 All six camp models in one blob (`data/camp.bin`, 372 KB, 2026-12-14):
@@ -167,6 +183,13 @@ then `./desktop/ponycamp` (keys 1-9 copies) or `--bench 600`, or
   (µs), `BENCH` lines the summary per copy count.
 
 ## Lessons for the skill
+
+- small3dlib ran 27x slower on the P4 than on a desktop (Ryzen laptop,
+  -O2) for the same scene, but a plain fill of a 400x240 RGB565 frame in
+  PSRAM ran 80x slower (5.84 against 0.07 ms): time the platform's own
+  memory traffic before scaling a desktop measurement. Source:
+  bench/2026-12-14-build2-show-log.txt (0e303c3). Badge: yes. Belongs:
+  port-game `references/diagnostics.md`, "Test on the host first".
 
 - `/sd/<app>` must exist before `fs_upload` to it: the upload fails with
   "Requested file/resource not found". `badgelink.sh fs mkdir /sd/<app>`
