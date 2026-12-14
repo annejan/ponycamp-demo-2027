@@ -629,8 +629,11 @@ static const float camper_colours[][3] = {
     {0.55f, 0.20f, 0.70f}, {0.95f, 0.45f, 0.10f},
     // the party tent: canvas, poles, the pink valance
     {0.96f, 0.95f, 0.92f}, {0.30f, 0.30f, 0.32f}, {0.92f, 0.12f, 0.45f},
+    // club-mate: the crate, the bottles; the unicorn: white, gold, rainbow mane
+    {0.95f, 0.80f, 0.15f}, {0.55f, 0.35f, 0.10f}, {0.98f, 0.97f, 1.00f}, {1.00f, 0.80f, 0.20f},
+    {0.95f, 0.45f, 0.75f}, {0.45f, 0.75f, 0.98f}, {0.12f, 0.12f, 0.14f},
 };
-enum { C_CANVAS = 10, C_POLE, C_PINK };
+enum { C_CANVAS = 10, C_POLE, C_PINK, C_MATE, C_BOTTLE, C_UNI, C_HORN, C_MANE, C_MANE2, C_DARK };
 
 // A camper in a cowboy hat, 1.75 m, facing -z, arms down; `shirt` 0..5
 static void build_camper(builder_t* b, int shirt) {
@@ -685,6 +688,58 @@ static void build_gazebo(builder_t* b) {
     cell_uv(b, from, C_PINK);
 }
 
+// A crate of club-mate: a yellow crate, twenty brown bottle necks on top
+static void build_crate(builder_t* b) {
+    int from = b->nv;
+    box(b, -0.2f, 0, -0.15f, 0.2f, 0.3f, 0.15f, 1);
+    cell_uv(b, from, C_MATE);
+    from = b->nv;
+    for (int i = 0; i < 20; i++) {
+        const float x = -0.16f + (i % 5) * 0.08f, z = -0.12f + (i / 5) * 0.08f;
+        cylinder(b, (v3){x, 0.3f, z}, (v3){0, 1, 0}, 0.02f, 0.06f, 4, 1, 1);
+    }
+    cell_uv(b, from, C_BOTTLE);
+}
+
+// An inflatable unicorn, 1.6 m long, facing +x: a fat body, a neck and head,
+// a gold horn and a pink and blue mane
+static void build_unicorn(builder_t* b) {
+    int from = b->nv;
+    blob(b, 0, 0.35f, 0, 0.62f, 0.32f, 0.34f, 2);                   // body ring
+    blob(b, 0.5f, 0.8f, 0, 0.16f, 0.42f, 0.16f, 2);                 // neck
+    blob(b, 0.7f, 1.15f, 0, 0.26f, 0.15f, 0.15f, 2);                // head
+    blob(b, -0.62f, 0.55f, 0, 0.12f, 0.25f, 0.08f, 1);              // tail
+    cell_uv(b, from, C_UNI);
+    from = b->nv;
+    cylinder(b, (v3){0.72f, 1.25f, 0}, (v3){0.5f, 1, 0}, 0.04f, 0.3f, 5, 1, 1);
+    cell_uv(b, from, C_HORN);
+    from = b->nv;
+    blob(b, 0.43f, 1.0f, 0, 0.08f, 0.22f, 0.12f, 1);
+    cell_uv(b, from, C_MANE);
+    from = b->nv;
+    blob(b, 0.5f, 0.7f, 0, 0.08f, 0.2f, 0.12f, 1);
+    cell_uv(b, from, C_MANE2);
+    from = b->nv;
+    blob(b, 0.86f, 1.18f, 0.12f, 0.03f, 0.03f, 0.03f, 1);  // eyes
+    blob(b, 0.86f, 1.18f, -0.12f, 0.03f, 0.03f, 0.03f, 1);
+    cell_uv(b, from, C_DARK);
+}
+
+// A quadcopter, 0.5 m across: a body and four rotor discs
+static void build_drone(builder_t* b) {
+    int from = b->nv;
+    box(b, -0.08f, -0.03f, -0.08f, 0.08f, 0.03f, 0.08f, 1);
+    box(b, -0.25f, -0.01f, -0.015f, 0.25f, 0.01f, 0.015f, 1);
+    box(b, -0.015f, -0.01f, -0.25f, 0.015f, 0.01f, 0.25f, 1);
+    cell_uv(b, from, C_DARK);
+    from = b->nv;
+    for (int i = 0; i < 4; i++) {
+        const float x = (i & 1 ? 0.25f : -0.25f) * (i < 2), z = (i & 1 ? 0.25f : -0.25f) * (i >= 2);
+        cylinder(b, (v3){x, 0.015f, z}, (v3){0, 1, 0}, 0.1f, 0.01f, 8, 1, 1);
+    }
+    cell_uv(b, from, C_POLE);
+}
+
 int proc_build(demo_scene_t* scene) {
     builder_t b = {0};
     failed      = 0;
@@ -728,10 +783,16 @@ int proc_build(demo_scene_t* scene) {
         char name[16];
         snprintf(name, sizeof(name), "camper%d", i);
         build_camper(&b, i);
-        if (finish(scene, &b, name, tex_palette(camper_colours, 13)) != 0) return -1;
+        if (finish(scene, &b, name, tex_palette(camper_colours, 20)) != 0) return -1;
     }
+    build_crate(&b);
+    if (finish(scene, &b, "mate", tex_palette(camper_colours, 20)) != 0) return -1;
+    build_unicorn(&b);
+    if (finish(scene, &b, "unicorn", tex_palette(camper_colours, 20)) != 0) return -1;
+    build_drone(&b);
+    if (finish(scene, &b, "drone", tex_palette(camper_colours, 20)) != 0) return -1;
     build_gazebo(&b);
-    if (finish(scene, &b, "gazebo", tex_palette(camper_colours, 13)) != 0) return -1;
+    if (finish(scene, &b, "gazebo", tex_palette(camper_colours, 20)) != 0) return -1;
     build_corral(&b, PROC_CORRAL_R, 14);
     if (finish(scene, &b, "corral", wood) != 0) return -1;
     box(&b, -0.5f, 0, -0.3f, 0.5f, 0.5f, 0.3f, 1.0f);

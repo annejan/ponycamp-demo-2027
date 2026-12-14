@@ -23,7 +23,7 @@ static int                 nobj;
 
 static const demo_mesh_t *m_ground, *m_mesa[3], *m_tent[3], *m_tipi, *m_poles, *m_log, *m_stone, *m_coals,
     *m_cactus, *m_corral, *m_hay, *m_tumble, *m_sign, *m_pony, *m_caravan, *m_bitter, *m_goat, *m_cavia,
-    *m_poplar, *m_oak, *m_camper[6], *m_gazebo, *m_peacock;
+    *m_poplar, *m_oak, *m_camper[6], *m_gazebo, *m_peacock, *m_mate, *m_unicorn, *m_drone;
 
 static uint64_t (*clock_us)(void);
 static demo_stages_t stages;
@@ -143,6 +143,9 @@ int demo_init(demo_scene_t* s) {
     m_poplar   = demo_find_mesh(s, "poplar");
     m_oak      = demo_find_mesh(s, "oak");
     m_gazebo   = demo_find_mesh(s, "gazebo");
+    m_mate     = demo_find_mesh(s, "mate");
+    m_unicorn  = demo_find_mesh(s, "unicorn");
+    m_drone    = demo_find_mesh(s, "drone");
     m_peacock  = demo_find_mesh(s, "pauw");
     for (int i = 0; i < 6; i++) {
         char name[16];
@@ -366,7 +369,7 @@ static void draw_sky(uint16_t* fb, float t, const float cam[3], const float sun_
 #define EMBERS 48
 #define BULBS  64
 #define SPARKS 300
-static render_particle_t parts[FLAMES + EMBERS + BULBS + SPARKS];
+static render_particle_t parts[FLAMES + EMBERS + BULBS + SPARKS + 8];
 
 static float frand(uint32_t i, uint32_t salt) {
     uint32_t h = i * 2654435761u ^ salt * 2246822519u;
@@ -839,6 +842,10 @@ static const ov_image_t* logo;
 // strip is drawn once; each frame copies an 800 pixel window into one of
 // two pictures (the PPA may still read the other).
 static const char greetings[] =
+    "See you in the pony field:   Pokon   *   Remi   *   Teddy   *   Bug   *   Lenneke   *   Anus   *   "
+    "Geekabit   *   Ranzbak   *   Cuy   *   Renze   *   Spider   *   Relocker   *   StickyD   *   Suuz   *   "
+    "Els   *   Joyce   *   Jacinta   *   Sabje   *   Cinder   *   Niels   *   Stel   *   aula   *   "
+    "bring a tent, a chair, a towel and an inflatable unicorn ...          "
     "deFEEST greets ...   badge.team   *   Desire   *   Fairlight   *   TempesT   *   Nuance   *   Haujobb   *   "
     "Rebels   *   The Solaris Agency   *   TRSI   *   Hokuto Force   *   Abyss-Connection   *   Extend   *   "
     "Atlantis   *   Radwar   *   Fake   *   Slackers   *   Resistance   *   Poo-Brain   *   Rabenauge   *   "
@@ -1040,6 +1047,16 @@ void demo_render(uint16_t* fb, uint32_t t_ms) {
     camp(m_hay, 3.0f, 0.5f, -1.95f, 5, 1, t);
     camp(m_sign, 1.6f, 0, -6.2f, -15, 1, t);
     if (m_gazebo) camp(m_gazebo, 3.6f, 0, 7.2f, 8, 1, t);
+    // four crates of club-mate under the party tent
+    for (int i = 0; m_mate && i < 4; i++)
+        camp(m_mate, 3.0f + 0.42f * (i & 1), 0.3f * (i >> 1), 7.0f, 4 * i - 6, 1, t);
+    // the inflatable unicorn by the tents; in the drop it takes off
+    if (m_unicorn) {
+        const float lift = kind == SEC_DROP && tl.met >= 0 && t >= tl.met ? (t - tl.met) : 0.0f;
+        const float up   = lift > 0 ? 0.25f * lift * lift : 0.04f * sinf(t * 1.1f);
+        render_obj_t* u  = camp(m_unicorn, -2.6f + 0.3f * lift, up, 0.9f, 200 + 25 * lift, 1, t);
+        if (u) u->rot[2] = turns(4.0f * sinf(t * 0.9f) + 8.0f * lift);
+    }
     // The goats graze around the hay and steal from it
     for (int i = 0; m_goat && i < 3; i++) {
         const float a = t * (0.12f + 0.03f * i) + i * 2.1f;
@@ -1079,6 +1096,26 @@ void demo_render(uint16_t* fb, uint32_t t_ms) {
         const float hop = party ? 0.28f * kick * ((beat_count(t) + i) % 3 != 0) : 0.0f;
         render_obj_t* c = camp(m_camper[i], x, hop, z, yaw, 1, t);
         if (c) c->rot[2] = turns((party ? 9.0f : 2.0f) * sinf(t * (party ? song.bpm / 60.0f * PI : 1.3f) + i));
+    }
+
+    // Bug's drones: three hover over the camp in the party, red and green
+    // lights blinking on the beat
+    if (m_drone && party && standing > 0.5f) {
+        for (int i = 0; i < 3; i++) {
+            const float a = t * (0.35f + 0.1f * i) + i * 2.1f;
+            const float x = 2.6f * cosf(a), y = 3.4f + 0.6f * sinf(t * 0.7f + i) + 0.3f * i, z = 2.0f + 2.2f * sinf(a);
+            render_obj_t* d = add(m_drone, x, y, z, a * 180 / PI, 1);
+            if (d) d->rot[0] = turns(6.0f * sinf(t * 2.0f + i));
+            for (int k = 0; k < 2 && nparts < (int)(sizeof(parts) / sizeof(parts[0])); k++) {
+                render_particle_t* p = &parts[nparts++];
+                p->pos[0]   = x + (k ? 0.25f : -0.25f) * cosf(a);
+                p->pos[1]   = y - 0.04f;
+                p->pos[2]   = z - (k ? 0.25f : -0.25f) * sinf(a);
+                p->size     = 0.12f;
+                p->colour   = k ? rgbf(0.2f, 1.0f, 0.3f) : rgbf(1.0f, 0.15f, 0.1f);
+                p->strength = (uint8_t)(120 + 135 * kick);
+            }
+        }
     }
 
     // Ponies trot around the corral, and dance in the party: a jump on the
