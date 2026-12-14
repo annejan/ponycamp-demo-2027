@@ -99,6 +99,19 @@ Render time per frame (`demo_render`, one core, 400x240, PPA to
   ponycamp invitation . . not a recreation of the Martin one"). This
   overrides the brief's "Content" and "Timeline" parts: Martin's meshes
   and `.show` timeline are material we may use, not the plan.
+- Content of the invitation (the human, 2026-12-14): ponies, tents, the
+  caravan, a campfire, "stuff like that". No website, no address. Text:
+  PonyCamp 2027, Country and Western, 12-15 August 2027.
+- Music: a stream from the SD card (the human, 2026-12-14: "stream from
+  SD I guess (cheapest)"). Raw 16-bit PCM costs no CPU to decode; IMA
+  ADPCM is 4x smaller and nearly free. The track itself: open.
+- **Two purposes, equal** (the human, 2026-12-14): "just as much a demo of
+  the Tanmatsu P4, PPA, display etc as a thing for deFEEST members". So
+  parts that show off the hardware (PPA scaling, rotation, mirroring,
+  blending; both cores; the 800x480 panel) next to the invitation for
+  deFEEST members. Martin's assets hold deFEEST material: `deFEEST.ttf`,
+  `defeest.glb`, `defeest-logo.png`, `defeest.svg` (ask before shipping
+  them).
 - The event: PonyCamp 2027, theme "Country and Western", 12-15 August
   2027 (the human, 2026-12-14). The demo is shown there: the deadline.
   The theme is open for the content: Martin's camp diorama is the start,
