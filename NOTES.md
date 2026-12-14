@@ -67,11 +67,38 @@ spinning, on the badge. Log the frame time per frame to the SD log and
 report frames per second at 1, 2 and 4 copies of the peacock. Prove the
 picture with badge_look (exposure 140 in a dark room).
 
+## First milestone: result (2026-12-14, build 1, on the badge)
+
+Render time per frame (`demo_render`, one core, 400x240, PPA to
+800x480), 10 s per row, log in `bench/2026-12-14-build1-log.txt`:
+
+| copies | triangles | pixels drawn | render avg | min | max | fps |
+|---|---|---|---|---|---|---|
+| 1 | 1000 | 7 184 | 8.29 ms | 7.36 | 10.78 | 120.7 |
+| 2 | 2000 | 7 715 | 11.25 ms | 10.19 | 13.66 | 88.9 |
+| 4 | 4000 | 15 761 | 20.65 ms | 18.71 | 25.04 | 48.4 |
+
+- About 4.1 µs a triangle at these small sizes, and about 4.2 ms that
+  does not depend on the triangles: the sky fill (96 000 pixels written
+  to PSRAM) and the z-buffer clear. 5000 triangles: about 25 ms, 40 fps,
+  on one core.
+- The models cover only 7 to 16% of the screen here. A real scene
+  covers all of it: the cost per pixel is not measured yet.
+- The human saw one, two and four peacocks on the panel. `badge_look`
+  gave black pictures: the laptop's lid (the camera) was closed.
+- AppFS was full: the human chose to delete Quake II
+  (com.annejan.quake2) for room; its session was told.
+
 ## Questions for the human
 
 ## Decisions
 
 - Name: "PonyCamp demo 2027" (the human, 2026-12-14).
+- **The demo is a PonyCamp 2027 invitation, not a rebuild of Martin's
+  campsite show** (the human, 2026-12-14, after build 1: "the idea is a
+  ponycamp invitation . . not a recreation of the Martin one"). This
+  overrides the brief's "Content" and "Timeline" parts: Martin's meshes
+  and `.show` timeline are material we may use, not the plan.
 - The event: PonyCamp 2027, theme "Country and Western", 12-15 August
   2027 (the human, 2026-12-14). The demo is shown there: the deadline.
   The theme is open for the content: Martin's camp diorama is the start,
@@ -99,7 +126,7 @@ picture with badge_look (exposure 140 in a dark room).
 
 | # | commit | what | result |
 |---|---|---|---|
-| 1 | 37c8609 | peacock bench: 1000 triangles, 1216 vertices, 128x128 texture; 1, 2, 4 copies on a grid | desktop: 0.27 / 0.41 / 0.85 ms a frame (`--bench 600`); badge: waiting for the badge |
+| 1 | 8429a47 | peacock bench: 1000 triangles, 1216 vertices, 128x128 texture; 1, 2, 4 copies on a grid; one core | badge, 2026-12-14 22:05, two runs, the same to 0.01 ms: see "First milestone: result". Desktop: 0.27 / 0.41 / 0.85 ms (`--bench 600`) |
 
 All six camp models in one blob (`data/camp.bin`, 372 KB, 2026-12-14):
 pauw 1000, geit 1200, paard 1200, caravan 1500, cavia 800 triangles
@@ -127,3 +154,20 @@ then `./desktop/ponycamp` (keys 1-9 copies) or `--bench 600`, or
   (µs), `BENCH` lines the summary per copy count.
 
 ## Lessons for the skill
+
+- `/sd/<app>` must exist before `fs_upload` to it: the upload fails with
+  "Requested file/resource not found". `badgelink.sh fs mkdir /sd/<app>`
+  first. Source: this session, 2026-12-14. Badge: yes. Belongs:
+  tanmatsu `references/unattended.md`.
+- An all-black `badge_look`, also with automatic exposure, can be a
+  closed laptop lid: ask the human before changing anything. Source: the
+  human, 2026-12-14. Badge: yes. Belongs: tanmatsu
+  `references/unattended.md`, "See and hear the badge".
+- `badge_look` right after `app_start` photographs the boot (black):
+  wait for the app's first log line. Source: this session, 2026-12-14.
+  Badge: yes. Belongs: tanmatsu `references/unattended.md`.
+- small3dlib on the P4 (one core, -O2, 400x240, 8-bit z-buffer,
+  perspective correction every 16 pixels, textured): about 4.1 µs a
+  small triangle plus 4.2 ms a frame of fixed cost. Source: this
+  repository, bench/2026-12-14-build1-log.txt (8429a47). Badge: yes.
+  Belongs: port-game `references/other-ports.md`.
