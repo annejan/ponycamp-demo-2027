@@ -103,13 +103,16 @@ picture with badge_look (exposure 140 in a dark room).
 
 All six camp models in one blob (`data/camp.bin`, 372 KB, 2026-12-14):
 pauw 1000, geit 1200, paard 1200, caravan 1500, cavia 800 triangles
-read well on the desktop (`--mesh 0..5`). Open: bitterbal (519
-triangles) has no texture and comes out white: the converter should take
-the material's base colour. A few sky-coloured specks on the goat and
+read well on the desktop (`--mesh 0..5`). Bitterbal (519
+triangles) has no texture: `bitterbal.glb:300:73421c` gives it the brown
+of Martin's `bitterbal.mtl` (Kd 0.45 0.26 0.11). Without lighting it is a
+flat brown disc: needs per-vertex light (S3L_computeModelNormals). A few sky-coloured specks on the goat and
 the guinea pig: decimation holes or thin parts culled from behind.
 
 Make the data: `blender -b --factory-startup --python tools/glb2blob.py --
-data/pauw.bin <martin>/assets/pauw.glb:1000`. Desktop: `make -C desktop`,
+data/pauw.bin <martin>/assets/pauw.glb:1000`; the camp: `data/camp.bin
+pauw.glb:1000 geit.glb:1200 paard.glb:1200 caravan.glb:1500 cavia.glb:800
+bitterbal.glb:300:73421c`. Desktop: `make -C desktop`,
 then `./desktop/ponycamp` (keys 1-9 copies) or `--bench 600`, or
 `--shot out.ppm --at 1500 --copies 4`.
 

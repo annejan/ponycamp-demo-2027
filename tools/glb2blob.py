@@ -5,7 +5,10 @@
 Runs inside Blender (tested with 5.1.2):
 
     blender -b --factory-startup --python tools/glb2blob.py -- \
-        out.bin pauw.glb:1000 geit.glb:1200 ...
+        out.bin pauw.glb:1000 geit.glb:1200 bitterbal.glb:300:73421c ...
+
+A third field gives a colour (sRGB hex) for a mesh without a texture; the
+material's base colour is taken otherwise.
 
 Each model is joined into one mesh, decimated to about the given number of
 triangles, triangulated, and split on UV seams so that every vertex has one
@@ -73,9 +76,24 @@ def texture(obj):
     return None
 
 
-def rgb565_texels(img):
+def base_colour(obj):
+    """The first material's base colour (linear RGB), for a mesh without a texture."""
+    for mat in obj.data.materials:
+        if mat and mat.node_tree:
+            for node in mat.node_tree.nodes:
+                if node.type == "BSDF_PRINCIPLED":
+                    return tuple(node.inputs["Base Color"].default_value)[:3]
+    return (1.0, 1.0, 1.0)
+
+
+def to_srgb(c):
+    return c * 12.92 if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055
+
+
+def rgb565_texels(img, colour):
     if img is None:
-        return [0xFFFF] * (TEX * TEX)
+        r, g, b = (min(255, int(to_srgb(c) * 255 + 0.5)) for c in colour)
+        return [((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)] * (TEX * TEX)
     img = img.copy()
     img.scale(TEX, TEX)
     px = list(img.pixels)  # RGBA floats, bottom row first
@@ -91,7 +109,7 @@ def rgb565_texels(img):
     return out
 
 
-def mesh_block(name, obj):
+def mesh_block(name, obj, colour=None):
     me = obj.data
     uv = me.uv_layers.active.data if me.uv_layers.active else None
     verts, uvs, index_of, tris = [], [], {}, []
@@ -117,7 +135,10 @@ def mesh_block(name, obj):
         tris.append(tri)
     if len(verts) > 65535:
         sys.exit(f"{name}: {len(verts)} vertices, more than 16-bit indices hold")
-    texels = rgb565_texels(texture(obj))
+    if colour:
+        colour = tuple(int(colour[i:i + 2], 16) / 255 for i in (0, 2, 4))
+        colour = tuple(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in colour)
+    texels = rgb565_texels(texture(obj), colour or base_colour(obj))
     b = bytearray()
     b += struct.pack("<16sIIII", name.encode()[:15], len(verts), len(tris), TEX, TEX)
     for p in verts:
@@ -138,11 +159,12 @@ def main():
     out, specs = args[0], args[1:]
     blocks = []
     for spec in specs:
-        path, _, target = spec.partition(":")
+        path, _, rest = spec.partition(":")
+        target, _, colour = rest.partition(":")
         obj = load(path)
         decimate(obj, int(target or 1000))
         name = os.path.splitext(os.path.basename(path))[0]
-        blocks.append(mesh_block(name, obj))
+        blocks.append(mesh_block(name, obj, colour))
     with open(out, "wb") as f:
         f.write(b"PC27" + struct.pack("<II", 1, len(blocks)))
         for b in blocks:
