@@ -209,6 +209,27 @@ then `./desktop/ponycamp` (keys 1-9 copies) or `--bench 600`, or
   /sd/ponycamp/log.txt`. Lines `FT c<copies>` hold 16 frame times each
   (µs), `BENCH` lines the summary per copy count.
 
+### Music options (2026-12-15, for the human)
+
+The show is 60 s and its beat effects follow the track's tempo, so any
+track gets a bar-aligned 60 s edit (or the show grows to the song's
+length; then the timeline must stop being scaled to 60 s, src/show.c).
+The SD card takes any length: 3:30 of IMA ADPCM is about 2.3 MB.
+
+1. Our own party track (tools/make_party.py, CC0): 128 bpm, made to fit
+   the show, drop at 37.5 s. In now.
+2. A 60 s edit of one of the human's sunA code tracks
+   (~/Projects/music/code/renders, MIT code; the renders with Piper voices
+   are non-commercial, credit the voice data): The Rhythm Of The Badge
+   (134 bpm, dark eurodance about flashing a badge, 3:36), Blinky (132,
+   bubblegum, 3:25), Segfault (132, 3:25), Lego op de vloer (132, C,
+   2:20), Overclocked Heart (128, 3:32), Solder Harder (180, 2:31).
+   Without voices: Warm Boot (120, deep house).
+3. A tracker module from ~/Projects/music/mod/out (.mod: Flash The C6,
+   Floppy Hardcore, LGTM, ...): tiny, but needs a MOD player on the badge.
+4. A new PonyCamp track with the human's engine (code/engine.py, numpy,
+   CPU) or ACE-Step (acestep.cpp, needs the GPU: not while Qwen has it).
+
 ## Lessons for the skill
 
 - A probe or bench run that renders without presenting leaves the panel
