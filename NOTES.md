@@ -89,6 +89,17 @@ Render time per frame (`demo_render`, one core, 400x240, PPA to
 - AppFS was full: the human chose to delete Quake II
   (com.annejan.quake2) for room; its session was told.
 
+## Full resolution (the human, 2026-12-14)
+
+- "we want full resolution . . scaling only for smaller things", then
+  "overlay can indeed fake it": the 3D scene stays 400x240, scaled 2x by
+  the PPA; text, the deFEEST logo and sprites are drawn at the panel's
+  full 800x480 as an overlay that the PPA scales, rotates, mirrors and
+  blends (alpha) onto the panel after the scene. The desktop build does
+  the same in software.
+- "at-least 25 FPS since we are in PAL teretory": the show must hold
+  25 fps on the badge, 40 ms a frame.
+
 ## Speed of the show (build 2)
 
 - The 3D scene is 88% of the frame: two cores next. Plan: two small3dlib
