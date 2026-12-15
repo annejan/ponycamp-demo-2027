@@ -24,7 +24,7 @@
 #define DEMO_MAX_COPIES 16
 
 // A mesh: from the blob, or built in proc.c. Every texture is 128x128.
-#define DEMO_LODS 2  // simpler copies of a mesh, for when it is small on the screen
+#define DEMO_LODS 3  // simpler copies of a mesh, for when it is small on the screen
 typedef struct demo_mesh_s {
     char            name[16];
     uint32_t        vertex_count;
@@ -40,7 +40,8 @@ typedef struct demo_mesh_s {
     int32_t         sphere[4];   // bounding sphere of the vertices: centre, radius (demo_mesh_prepare)
     float*          tri_normal;  // per triangle, unit length, outwards
     float*          tri_centre;  // per triangle, in metres of the mesh
-    // lod[0] has about a third of the triangles, lod[1] about a tenth; NULL
+    // lod[0] has about a third of the triangles, lod[1] about a tenth, lod[2]
+    // about a twenty-fifth; NULL
     // when the mesh is too small to gain (demo_mesh_prepare)
     struct demo_mesh_s* lod[DEMO_LODS];
 } demo_mesh_t;

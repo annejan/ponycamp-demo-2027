@@ -310,10 +310,10 @@ void demo_mesh_free_lod(demo_mesh_t* l) {
 }
 
 // What the LODs keep of the full mesh's triangles, at most
-static const float lod_share[DEMO_LODS] = {0.35f, 0.12f};
+static const float lod_share[DEMO_LODS] = {0.35f, 0.12f, 0.04f};
 // The grids tried, cells across the mesh's longest side, finest first
 static const int lod_grids[] = {40, 32, 26, 21, 17, 14, 12, 10, 8, 7, 6, 5, 4, 3};
-#define LOD_MIN_TRIANGLES 300  // fewer: low-poly already; a copy loses heads and horns
+#define LOD_MIN_TRIANGLES 200  // fewer: low-poly already; a copy loses heads and horns (campers: 170)
 
 int demo_mesh_prepare(demo_mesh_t* m) {
     if (demo_mesh_prepare_one(m) != 0) return -1;

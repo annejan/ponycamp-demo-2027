@@ -162,7 +162,13 @@ uint32_t render_band_pixels(int band) {
     return R.core[band & 1].pixels;
 }
 
+#define LOD_DENSITY 0.15f  // pick_lod
+static float lod_density = LOD_DENSITY;
+
 static int init(void) {
+#ifndef ESP_PLATFORM
+    if (getenv("R3D_DENS")) lod_density = strtof(getenv("R3D_DENS"), NULL);  // desktop: try other densities
+#endif
     for (int c = 0; c < CORES; c++) {
         core_t* k      = &R.core[c];
         k->tris        = big_alloc(sizeof(tri_t) * MAX_TRIS);
@@ -247,17 +253,25 @@ static int sphere_visible(const render_obj_t* o, const float A[3][3], float sc, 
     return 1;
 }
 
-// The LOD for an object of radius_px on the screen: the full mesh when big,
-// the copies with fewer triangles when small
-#define LOD_FULL_PX 40.0f
-#define LOD_MID_PX  14.0f
+// The LOD for an object of radius_px on the screen: the finest copy with at
+// most LOD_DENSITY triangles per square pixel of its radius. About half the
+// triangles face away, and the rest cover some pi r^2 / 2 pixels, so 0.15
+// gives a visible triangle some 20 pixels (the probe at 100-112 s: 15 pixels
+// a triangle with 6.7K vertices and 2K triangles set up per core; geometry,
+// not pixels, cost the time).
 static const demo_mesh_t* pick_lod(const demo_mesh_t* m, float radius_px) {
-    int want = radius_px >= LOD_FULL_PX ? -1 : radius_px >= LOD_MID_PX ? 0 : 1;
+    const float budget = lod_density * radius_px * radius_px;
+    int         want   = -1;  // -1: the full mesh
+    while (want + 1 < DEMO_LODS && m->lod[want + 1] != NULL &&
+           (want < 0 ? m->triangle_count : m->lod[want]->triangle_count) > budget)
+        want++;
 #ifndef ESP_PLATFORM
     const char* force = getenv("R3D_LOD");
-    if (force != NULL) want = atoi(force) - 1;  // 0 full, 1, 2
+    if (force != NULL) {
+        want = atoi(force) - 1;  // 0 full, 1, 2, 3
+        while (want >= 0 && m->lod[want] == NULL) want--;
+    }
 #endif
-    while (want >= 0 && m->lod[want] == NULL) want--;
     return want >= 0 ? m->lod[want] : m;
 }
 
@@ -491,7 +505,7 @@ static void object_vertices(core_t* k, int index) {
 #ifndef ESP_PLATFORM
     if (getenv("R3D_LIST")) {
         fprintf(stderr, "OBJ %-12s tris %5u set %5d dist %6.2f px %6.1f lod %d nv %u\n", m->name, (unsigned)m->triangle_count,
-                k->ntris - before, of.t[2], radius_px, m == o->mesh ? 0 : m == o->mesh->lod[0] ? 1 : 2, (unsigned)m->vertex_count);
+                k->ntris - before, of.t[2], radius_px, m == o->mesh ? 0 : m == o->mesh->lod[0] ? 1 : m == o->mesh->lod[1] ? 2 : 3, (unsigned)m->vertex_count);
     }
 #endif
 }
