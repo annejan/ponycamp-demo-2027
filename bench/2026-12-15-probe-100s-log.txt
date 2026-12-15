@@ -1,0 +1,30 @@
+I (2826) ponycamp: PonyCamp demo 2027 5a147c2-dirty, ELF 48a78170d, 400x240, z-buffer 2, main on core 0
+I (2896) tpk_display: Panel 480x800, PPA, double buffered
+I (2896) tpk_display: Picture 400x240 at 2.0000x by 2.0000x as 480x800 at 0,0
+I (3726) ponycamp: pauw: 1216 vertices, 1000 triangles, texture 128x128
+I (3726) ponycamp: geit: 1394 vertices, 1200 triangles, texture 128x128
+I (3726) ponycamp: paard: 1104 vertices, 900 triangles, texture 128x128
+I (3726) ponycamp: caravan: 1761 vertices, 1500 triangles, texture 128x128
+I (3726) ponycamp: cavia: 943 vertices, 800 triangles, texture 128x128
+I (3736) ponycamp: bitterbal: 172 vertices, 519 triangles, texture 128x128
+I (3736) ponycamp: defeest: 1328 vertices, 2652 triangles, texture 128x128
+I (5136) ponycamp: Overlay on the PPA; deFEEST logo loaded
+I (5156) ponycamp: Song map: loaded
+I (5156) ponycamp: Show: 212000 ms
+I (5186) ponycamp: Music: 212060 ms a loop, playing
+I (5186) ponycamp: 36 meshes
+I (5256) ponycamp: AUTORUN start: probe, 100 s
+I (5256) ponycamp: AUTORUN start: probe
+I (5256) ponycamp: PROBE from 100 s to 112 s
+I (12286) ponycamp: PROBE as shown       render 55.24 ms (worst 66.55): sky 0.67, scene 53.34 (left 52.30, right 50.63); 70747 pixels, 4817 triangles a frame
+I (12286) ponycamp: PROBE   core 0: vertices 8.56 ms, triangles 10.72, bins 0.80 | sky 0.89, raster 29.97, particles 0.39, copy 0.85 | 6686 vertices, 1975 triangles set up
+I (12286) ponycamp: PROBE   core 1: vertices 7.12 ms, triangles 10.20, bins 0.91 | sky 0.85, raster 30.26, particles 0.36, copy 0.86 | 6655 vertices, 1874 triangles set up
+I (18936) ponycamp: PROBE no texture     render 51.95 ms (worst 62.62): sky 0.67, scene 50.06 (left 49.14, right 47.32); 70747 pixels, 4817 triangles a frame
+I (18936) ponycamp: PROBE   core 0: vertices 8.57 ms, triangles 10.68, bins 0.81 | sky 0.84, raster 26.93, particles 0.36, copy 0.83 | 6686 vertices, 1975 triangles set up
+I (18936) ponycamp: PROBE   core 1: vertices 7.14 ms, triangles 10.17, bins 0.91 | sky 0.85, raster 26.97, particles 0.37, copy 0.84 | 6655 vertices, 1874 triangles set up
+I (24726) ponycamp: PROBE no light       render 44.45 ms (worst 55.80): sky 0.67, scene 42.56 (left 41.74, right 39.92); 70747 pixels, 4817 triangles a frame
+I (24726) ponycamp: PROBE   core 0: vertices 8.56 ms, triangles 10.72, bins 0.81 | sky 0.93, raster 19.32, particles 0.38, copy 0.89 | 6686 vertices, 1975 triangles set up
+I (24726) ponycamp: PROBE   core 1: vertices 7.13 ms, triangles 10.17, bins 0.91 | sky 0.87, raster 19.51, particles 0.38, copy 0.89 | 6655 vertices, 1874 triangles set up
+I (28166) ponycamp: PROBE no pixel work  render 25.08 ms (worst 33.64): sky 0.66, scene 23.19 (left 22.66, right 20.76); 0 pixels, 0 triangles a frame
+I (28166) ponycamp: PROBE   core 0: vertices 8.63 ms, triangles 10.75, bins 0.80 | sky 0.92, raster 0.01, particles 0.44, copy 0.99 | 6686 vertices, 1975 triangles set up
+I (28166) ponycamp: PROBE   core 1: vertices 7.16 ms, triangles 10.23, bins 0.91 | sky 0.90, raster 0.01, particles 0.51, copy 0.97 | 6655 vertices, 1874 triangles set up

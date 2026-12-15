@@ -281,6 +281,22 @@ frame, 0 PPA failures, 3375 triangles. Up from 14.5 fps (build 2). 25 fps
 needs the scene under 40 ms: the 111 ms worst frames come first.
 Log: bench/2026-12-15-build8-pony-field-log.txt.
 
+### The song: ACE-Step take 2 (2026-12-15)
+
+The human on the kit anthem: "the female singer is .. terrible", then "perhaps we are overthinking the music and
+should just do an ACE-Step 3:30 song instead of doing our own arrangements". Three full songs from one ACE-Step
+run (SFT DiT, 128 bpm, B minor, male lead and crowd; request and lyrics in
+~/Projects/music/code/renders/ace/ponycamp_song/). The human: "number 2 is nicest".
+
+- data/music.wav: song10.wav with the first 45 ms cut (the beat grid then starts at 0), IMA ADPCM 22050 Hz mono,
+  211.4 s. The tempo is 128.0 bpm (onset autocorrelation); the bass drops out on bars 15, 28, 39 and 62-63,
+  which fixed the bar lines.
+- data/music.map: verse 1 from bar 0, pre-chorus 12, chorus 16, verse 24, build 36 ("Stoke up the campfire"),
+  chorus 40, bridge 48 as a break with kick, build 56, drop 64 (the last chorus and the band), outro 96 (the
+  credits, 31 s). An outro at 88 gave 46 s of credits: too long.
+- Preview: ~/Videos/ponycamp-demo-2027-preview-song2.mp4 (desktop render, 25 fps).
+- Build 12 (ca80aaa, volume keys) is installed with the new song on the card.
+
 ## Lessons for the skill
 
 - tpk_display_present_async() creates its present task at the first call. When internal RAM is short by then, the creation fails, and every present runs on the caller's thread with an ESP_LOGW each frame (2750 warnings in build 8, about 9 ms a frame lost). Start the task right after tpk_display_init(): present a picture with present_async and wait. The kit should warn once and could give the stack PSRAM. Source: port-kit tpk_display.c:452-457; main/main.c (2ba7468). Badge: yes. Belongs: port-game display.md, and a port-kit issue.
