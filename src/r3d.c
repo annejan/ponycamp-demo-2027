@@ -90,7 +90,15 @@ typedef struct {
     uint16_t        tex_mask_u, tex_shift_v;
     int16_t         bx0, by0, bx1, by1;  // pixels, included
     uint8_t         plain;               // light exactly 1, no fog: the texel as it is
+    uint8_t         flat;                // small: one light and fog for the whole triangle
 } tri_t;
+
+// A triangle under FLAT_AREA pixels gets one light and fog, the average of
+// its corners: its rows then need no light set up and its pixels no light
+// steps. Most of a busy frame's triangles are that small (the probe at
+// 100-112 s: 15 pixels a triangle), and Gouraud across a few pixels does not
+// show.
+#define FLAT_AREA 40.0f
 
 typedef struct {
     tri_t*    tris;
@@ -389,6 +397,14 @@ static void setup(core_t* k, const vert_t* p0, const vert_t* p1, const vert_t* p
         t->ax[i]       = (d1 * dy2 - d2 * dy1) * inv;
         t->ay[i]       = (d2 * dx1 - d1 * dx2) * inv;
     }
+    t->flat = 0;
+    if (!emissive && area < 2.0f * FLAT_AREA) {  // area is twice the triangle's
+        for (int i = P_LR; i < PLANES; i++) {
+            t->a0[i] = (a0[i] + a1[i] + a2[i]) * (1.0f / 3.0f);
+            t->ax[i] = t->ay[i] = 0.0f;
+        }
+        t->flat = 1;
+    }
     if (!emissive) {
         plain = 1;
         for (int i = P_LR; i < PLANES; i++) {
@@ -556,7 +572,17 @@ static HOT void draw_tri(core_t* k, const tri_t* t, int tx0, int ty0) {
     int             drawn  = 0;
     // the light and fog steps along a row, 16.16
     int32_t dlr = 0, dlg = 0, dlb = 0, dfr = 0, dfg = 0, dfb = 0;
-    if (!plain) {
+    // a flat triangle's light and fog, 16.16
+    int32_t flr = 0, flg = 0, flb = 0, ffr = 0, ffg = 0, ffb = 0;
+    const int flat = t->flat && !plain;
+    if (flat) {
+        flr = (int32_t)(t->a0[P_LR] * 65536.0f);
+        flg = (int32_t)(t->a0[P_LG] * 65536.0f);
+        flb = (int32_t)(t->a0[P_LB] * 65536.0f);
+        ffr = (int32_t)(t->a0[P_FR] * 65536.0f);
+        ffg = (int32_t)(t->a0[P_FG] * 65536.0f);
+        ffb = (int32_t)(t->a0[P_FB] * 65536.0f);
+    } else if (!plain) {
         dlr = (int32_t)(t->ax[P_LR] * 65536.0f);
         dlg = (int32_t)(t->ax[P_LG] * 65536.0f);
         dlb = (int32_t)(t->ax[P_LB] * 65536.0f);
@@ -597,8 +623,8 @@ static HOT void draw_tri(core_t* k, const tri_t* t, int tx0, int ty0) {
         float           uw  = t->a0[P_UW] + t->ax[P_UW] * fx + t->ay[P_UW] * fy;
         float           vw  = t->a0[P_VW] + t->ax[P_VW] * fx + t->ay[P_VW] * fy;
         const float     diw = t->ax[P_IW], duw = t->ax[P_UW], dvw = t->ax[P_VW];
-        int32_t         lr = 0, lg = 0, lb = 0, fr = 0, fg = 0, fb = 0;
-        if (!plain) {
+        int32_t         lr = flr, lg = flg, lb = flb, fr = ffr, fg = ffg, fb = ffb;
+        if (!plain && !flat) {
             lr  = (int32_t)((t->a0[P_LR] + t->ax[P_LR] * fx + t->ay[P_LR] * fy) * 65536.0f);
             lg  = (int32_t)((t->a0[P_LG] + t->ax[P_LG] * fx + t->ay[P_LG] * fy) * 65536.0f);
             lb  = (int32_t)((t->a0[P_LB] + t->ax[P_LB] * fx + t->ay[P_LB] * fy) * 65536.0f);
