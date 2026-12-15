@@ -76,6 +76,7 @@ static void place(const ov_item_t* it, int rotation, int* x, int* y, int* w, int
 
 static void draw_item(const ov_item_t* it, uint16_t* panel, size_t pw, size_t ph, int rotation) {
     const ov_image_t* img = it->img;
+    if (it->alpha == 0) return;  // faded out: nothing to draw (and the PPA refuses a scale of 0)
     // The scale the PPA can do (whole part and sixteenths), as close below
     // the asked size as it gets
     float sx = (float)it->w / img->w, sy = (float)it->h / img->h;

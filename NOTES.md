@@ -297,6 +297,25 @@ run (SFT DiT, 128 bpm, B minor, male lead and crowd; request and lyrics in
 - Preview: ~/Videos/ponycamp-demo-2027-preview-song2.mp4 (desktop render, 25 fps).
 - Build 12 (ca80aaa, volume keys) is installed with the new song on the card.
 
+### Speed, builds 13 to 16 (2026-12-15, the human: "let's go . . you can do timing checks")
+
+Full 211 s show, unattended, volume 25 (the human: "if you turn the sound down to 25% you can do some tests").
+
+| Build | Change | fps | render avg |
+|---|---|---|---|
+| 10 | (before) | 24.5 | 40.6 ms |
+| 13 | LOD by triangle density (0.15 a square pixel of radius), a third LOD | 26.7 | 37.2 ms |
+| 14 | fade-out ending; the scroller over 69 s instead of 31 | 25.6 | 38.8 ms |
+| 15 | one light for triangles under 40 pixels | 25.7 | 38.7 ms |
+| 16 | draw_tiles, setup, object_vertices in IRAM | 25.8 | 38.6 ms |
+
+- The camp at night with fireworks (120-180 s) is still 42-47 ms a frame: raster 21-28 ms a core.
+- Flat light and IRAM gained nothing: the raster waits on data (tri_t and textures in PSRAM), not on code
+  or on light steps.
+- The scroller costs 6-8 ms of CPU a frame while it runs (800 x 78 ARGB written each frame).
+- Next candidates: the scroller as an A8 strip written in the panel's orientation and blended with a fixed
+  colour (no SRM); tri_t smaller or in internal RAM per tile.
+
 ## Lessons for the skill
 
 - tpk_display_present_async() creates its present task at the first call. When internal RAM is short by then, the creation fails, and every present runs on the caller's thread with an ESP_LOGW each frame (2750 warnings in build 8, about 9 ms a frame lost). Start the task right after tpk_display_init(): present a picture with present_async and wait. The kit should warn once and could give the stack PSRAM. Source: port-kit tpk_display.c:452-457; main/main.c (2ba7468). Badge: yes. Belongs: port-game display.md, and a port-kit issue.
@@ -374,3 +393,9 @@ run (SFT DiT, 128 bpm, B minor, male lead and crowd; request and lyrics in
 - Credits: Kloot and Anus. The finale shows "by Kloot & Anus".
 - The anthem take: not heard yet. share.SONGS: not yet. The music repo
   stays unpushed.
+- An IRAM_ATTR function inlined into a caller in flash runs from flash: check the object's sections
+  (objdump -t: .iram1.*), not the source. Here it gained nothing (the raster waits on PSRAM data), but the
+  attribute had silently done nothing. Source: src/r3d.c draw_tri, 777c9ab. Badge: yes. Belongs: port-game
+  symptoms/6-slow.md.
+- A PPA SRM with alpha_scale_ratio 0 fails (the overlay's "PPA failures" at fade ends): skip items with
+  alpha 0. Source: main/ppa_overlay.c. Badge: yes. Belongs: port-game display.md.
