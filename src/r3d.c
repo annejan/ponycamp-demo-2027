@@ -353,7 +353,7 @@ static void lerp_vert(const vert_t* a, const vert_t* b, float t, vert_t* o) {
     }
 }
 
-static void setup(core_t* k, const vert_t* p0, const vert_t* p1, const vert_t* p2, const demo_mesh_t* m,
+static HOT void setup(core_t* k, const vert_t* p0, const vert_t* p1, const vert_t* p2, const demo_mesh_t* m,
                   int emissive, int cull) {
     // small3dlib's winding: (y1-y0)(x2-x1) - (x1-x0)(y2-y1) < 0 is a back face
     // for culling mode 2. That is the negative of the area below.
@@ -456,7 +456,7 @@ static void object_triangles(core_t* k, const render_obj_t* o, const demo_mesh_t
 
 static uint64_t now(void);
 
-static void object_vertices(core_t* k, int index) {
+static HOT void object_vertices(core_t* k, int index) {
     const uint64_t      t0 = now();
     const render_obj_t* o  = &R.objs[index];
     const demo_mesh_t*  m  = R.obj_mesh[index];
@@ -527,7 +527,7 @@ static void object_vertices(core_t* k, int index) {
 }
 
 // Bins: which triangles touch which tile, in drawing order
-static void bin(core_t* k) {
+static HOT void bin(core_t* k) {
     memset(k->bin_count, 0, sizeof(k->bin_count));
     for (int i = 0; i < k->ntris; i++) {
         const int16_t* b = k->bbox[i];
@@ -759,7 +759,7 @@ static void draw_particles(core_t* k, int tx0, int ty0, int tw, int th) {
     }
 }
 
-static void draw_tiles(core_t* k) {
+static HOT void draw_tiles(core_t* k) {
     for (;;) {
         const int tile = __atomic_fetch_add(&R.next_tile, 1, __ATOMIC_RELAXED);
         if (tile >= TILES) break;
