@@ -853,7 +853,8 @@ static const char greetings[] =
     "Atlantis   *   Radwar   *   Fake   *   Slackers   *   Resistance   *   Poo-Brain   *   Rabenauge   *   "
     "Limp Ninja   *   Wildfurs   *   Trepaan   *   Success & The Ruling Company   *   Turboanalisis   *   "
     "5711   *   Loonies   *   Triad   *   RBBS   *   ... and everyone at PonyCamp!          ";
-#define SCROLL_AMP 16
+#define SCROLL_AMP   16
+#define SCROLL_SPEED 200.0f  // pixels a second
 static ov_image_t* scroll_strip;
 static ov_image_t* scroll_pic[2];
 static int         scroll_flip;
@@ -867,22 +868,26 @@ static void overlay_init(void) {
         if (text_img[i] == NULL) text_img[i] = overlay_text(texts[i].font, texts[i].text, texts[i].colour, texts[i].font == &font_big_hi ? 5 : 3);
     }
     if (scroll_strip == NULL) scroll_strip = overlay_text(&font_small_hi, greetings, 0xFFE060, 3);
+#ifndef ESP_PLATFORM
+    extern char* getenv(const char*);  // not stdlib.h: its key_t
+    if (getenv("R3D_LIST") && scroll_strip) fprintf(stderr, "SCROLL strip %d x %d\n", scroll_strip->w, scroll_strip->h);
+#endif
     for (int i = 0; i < 2 && scroll_strip != NULL; i++) {
         if (scroll_pic[i] == NULL) scroll_pic[i] = overlay_image_alloc(OV_W, scroll_strip->h + 2 * SCROLL_AMP);
     }
 }
 
-// The scroller's picture for time u (seconds into the outro)
+// The scroller's picture for time u (seconds since it started)
 static const ov_image_t* scroller(float u) {
     if (scroll_strip == NULL || scroll_pic[0] == NULL || scroll_pic[1] == NULL) return NULL;
     ov_image_t* pic = scroll_pic[scroll_flip ^= 1];
     const int   sw = scroll_strip->w, sh = scroll_strip->h;
-    const int   x0 = (int)(u * 150.0f) - OV_W;  // 150 pixels a second, in from the right
+    const int   x0 = (int)(u * SCROLL_SPEED) - OV_W;  // in from the right
     // Each column's place in the strip (-1: none yet) and its wave height
     static int16_t col_sx[OV_W], col_dy[OV_W];
     for (int x = 0; x < OV_W; x++) {
         const int sx = x0 + x;
-        col_sx[x]    = (int16_t)(sx < 0 ? -1 : sx % sw);
+        col_sx[x]    = (int16_t)(sx < 0 || sx >= sw ? -1 : sx);  // once, not round again
         col_dy[x]    = (int16_t)(SCROLL_AMP + (int)(SCROLL_AMP * sinf(x * 0.012f + u * 3.0f)));
     }
     // Row by row: the writes run along the picture, and the reads along a row
@@ -919,8 +924,21 @@ void demo_overlay(ov_frame_t* f, uint32_t t_ms) {
         overlay_add(f, logo, (OV_W - w) / 2, 50 + (int)(logo->h * 0.75f - h) / 2, w, h, alpha, c < 0.0f);
     }
 
-    // The finale: the logo bounces on the kick under the title, and the
-    // greetings scroll along the bottom
+    // The greetings scroll along the bottom, started so that the last letter
+    // leaves the panel as the fade to black begins (the strip is 13008
+    // pixels: 69 s at 200 a second, from the last chorus on), but not before
+    // the middle of the show
+    if (scroll_strip != NULL) {
+        const float s0 = fmaxf(0.5f * tl.finale1,
+                               tl.finale1 - DEMO_FADE_MS / 1000.0f - (scroll_strip->w + OV_W) / SCROLL_SPEED);
+        if (t > s0) {
+            const ov_image_t* sc = scroller(t - s0);
+            const float       in = smooth(s0, s0 + 1.0f, t);
+            if (sc != NULL) overlay_add(f, sc, 0, OV_H - sc->h - 6, sc->w, sc->h, (int)(255 * in), false);
+        }
+    }
+
+    // The finale: the logo bounces on the kick under the title
     if (t > tl.finale0) {
         const float in = smooth(tl.finale0, tl.finale0 + 1.0f, t) * (1.0f - smooth(tl.finale1 - 0.8f, tl.finale1, t));
         if (logo != NULL) {
@@ -928,8 +946,6 @@ void demo_overlay(ov_frame_t* f, uint32_t t_ms) {
             const int   w = (int)(logo->w * size), h = (int)(logo->h * size);
             overlay_add(f, logo, (OV_W - w) / 2, 250 - h / 2, w, h, (int)(255 * in), false);
         }
-        const ov_image_t* sc = scroller(t - tl.finale0);
-        if (sc != NULL) overlay_add(f, sc, 0, OV_H - sc->h - 6, sc->w, sc->h, (int)(255 * in), false);
     }
 
     for (int i = 0; i < ncues; i++) {
