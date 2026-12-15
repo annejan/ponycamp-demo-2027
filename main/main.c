@@ -501,7 +501,7 @@ void app_main(void) {
 #ifndef PONYCAMP_RELEASE
     char what[32];
     if (have_card && autorun_read(what, sizeof(what), &run_s)) {
-        if (audio_on) tpk_audio_set_volume(15);  // unattended runs: the broker asks for 15
+        if (audio_on) tpk_audio_set_volume(25);  // unattended runs: 25 (the human, 2026-12-15; the broker asked for 15)
         if (strcmp(what, "bench") == 0) {
             bench_s = true;
         } else if (strcmp(what, "probe") == 0) {
