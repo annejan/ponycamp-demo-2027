@@ -127,13 +127,11 @@ static void draw_item(const ov_item_t* it, uint16_t* panel, size_t pw, size_t ph
         srm.alpha_scale_ratio = it->alpha / 256.0f;
     }
     const bool a8 = img->a8 != NULL;
-    if (a8) {  // alpha only: turned as grey bytes, the alpha applied in the blend
-        srm.in.buffer         = img->a8;
-        srm.in.srm_cm         = PPA_SRM_COLOR_MODE_GRAY8;
-        srm.out.srm_cm        = PPA_SRM_COLOR_MODE_GRAY8;
-        srm.alpha_update_mode = PPA_ALPHA_NO_CHANGE;
+    if (a8 && (rotation != 270 || real.w != img->w || real.h != img->h || it->mirror)) {
+        failures++;  // an a8 image is in the panel's order at 270 degrees, at scale 1 only
+        return;
     }
-    if (ppa_do_scale_rotate_mirror(srm_client, &srm) != ESP_OK) {
+    if (!a8 && ppa_do_scale_rotate_mirror(srm_client, &srm) != ESP_OK) {
         failures++;
         return;
     }
@@ -170,7 +168,10 @@ static void draw_item(const ov_item_t* it, uint16_t* panel, size_t pw, size_t ph
             },
         .mode = PPA_TRANS_MODE_BLOCKING,
     };
-    if (a8) {
+    if (a8) {  // straight from the image: already turned
+        blend.in_fg.buffer    = img->a8;
+        blend.in_fg.pic_w     = img->h;
+        blend.in_fg.pic_h     = img->w;
         blend.in_fg.blend_cm  = PPA_BLEND_COLOR_MODE_A8;
         blend.fg_fix_rgb_val  = (color_pixel_rgb888_data_t){
              .r = (it->rgb >> 16) & 255, .g = (it->rgb >> 8) & 255, .b = it->rgb & 255};

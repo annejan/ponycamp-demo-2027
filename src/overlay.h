@@ -20,8 +20,12 @@
 
 // ARGB8888, 0xAARRGGBB per pixel, rows of w, landscape. Allocate with
 // overlay_image_alloc: the PPA reads it as-is. Or alpha only, a byte a pixel
-// (a8, argb NULL; overlay_image_alloc_a8), drawn in the item's colour: a
-// quarter of the bytes to write and to move.
+// (a8, argb NULL; overlay_image_alloc_a8), drawn in the item's colour, at
+// scale 1, not mirrored. An a8 image is kept column by column, each column
+// from the bottom up (byte x * h + (h - 1 - y) is pixel x, y): the Tanmatsu
+// panel's own order at its 270 degree turn, so the PPA blends it straight
+// onto the panel (its scale-rotate unit takes no GRAY8 on this chip:
+// "unsupported color mode"), and a column is one row of bytes to write.
 typedef struct {
     uint32_t* argb;
     uint8_t*  a8;

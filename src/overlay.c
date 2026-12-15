@@ -92,7 +92,7 @@ ov_image_t* overlay_text_a8(const text_font_t* font, const char* s) {
             for (int col = 0; col < g->w; col++) {
                 const int px = x + g->xoff + col;
                 if (px < 0 || px >= img->w) continue;
-                uint8_t* p = &img->a8[row * img->w + px];
+                uint8_t* p = &img->a8[px * img->h + (img->h - 1 - row)];
                 if (a[col] > *p) *p = a[col];
             }
         }
@@ -178,10 +178,10 @@ void overlay_composite(const uint16_t* scene, const ov_frame_t* f, uint16_t* out
         const ov_image_t* img = it->img;
         if (img->a8 != NULL) {
             for (int y = 0; y < it->h; y++) {
-                const uint8_t* row = img->a8 + (y * img->h / it->h) * img->w;
-                uint16_t*      dst = out + (it->y + y) * OV_W + it->x;
+                const int sy  = img->h - 1 - y * img->h / it->h;
+                uint16_t* dst = out + (it->y + y) * OV_W + it->x;
                 for (int x = 0; x < it->w; x++) {
-                    const uint32_t a = row[x * img->w / it->w] * it->alpha / 255;
+                    const uint32_t a = img->a8[(x * img->w / it->w) * img->h + sy] * it->alpha / 255;
                     if (a) dst[x] = blend565(dst[x], it->rgb, a);
                 }
             }

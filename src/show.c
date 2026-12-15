@@ -884,22 +884,17 @@ static const ov_image_t* scroller(float u) {
     ov_image_t* pic = scroll_pic[scroll_flip ^= 1];
     const int   sw = scroll_strip->w, sh = scroll_strip->h;
     const int   x0 = (int)(u * SCROLL_SPEED) - SCROLL_W;  // in from the right
-    // Each column's place in the strip (-1: none yet) and its wave height
-    static int16_t col_sx[SCROLL_W], col_dy[SCROLL_W];
+    // Column by column (a8 images are kept so: overlay.h): each column of the
+    // picture is one run of bytes, zero but for a stretch of the strip's
+    // column at its wave height
+    const int H = pic->h;
     for (int x = 0; x < SCROLL_W; x++) {
-        const int sx = x0 + x;
-        col_sx[x]    = (int16_t)(sx < 0 || sx >= sw ? -1 : sx);  // once, not round again
-        col_dy[x]    = (int16_t)(SCROLL_AMP + (int)(SCROLL_AMP * sinf(x * 0.012f + u * 3.0f)));
-    }
-    // Row by row: the writes run along the picture, and the reads along a row
-    // of the strip (the wave moves a column at most 0.2 pixels from the
-    // next); every pixel is written, so no clearing first
-    for (int y = 0; y < pic->h; y++) {
-        uint8_t* dst = pic->a8 + y * pic->w;
-        for (int x = 0; x < SCROLL_W; x++) {
-            const int sy = y - col_dy[x];
-            dst[x]       = (col_sx[x] >= 0 && sy >= 0 && sy < sh) ? scroll_strip->a8[sy * sw + col_sx[x]] : 0u;
-        }
+        uint8_t*  dst = pic->a8 + x * H;
+        const int sx  = x0 + x;
+        memset(dst, 0, (size_t)H);
+        if (sx < 0 || sx >= sw) continue;
+        const int dy = SCROLL_AMP + (int)(SCROLL_AMP * sinf(x * 0.012f + u * 3.0f));
+        memcpy(dst + (H - dy - sh), scroll_strip->a8 + sx * sh, (size_t)sh);
     }
     return pic;
 }
