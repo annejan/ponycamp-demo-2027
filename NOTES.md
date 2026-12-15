@@ -397,5 +397,5 @@ Full 211 s show, unattended, volume 25 (the human: "if you turn the sound down t
   (objdump -t: .iram1.*), not the source. Here it gained nothing (the raster waits on PSRAM data), but the
   attribute had silently done nothing. Source: src/r3d.c draw_tri, 777c9ab. Badge: yes. Belongs: port-game
   symptoms/6-slow.md.
-- A PPA SRM with alpha_scale_ratio 0 fails (the overlay's "PPA failures" at fade ends): skip items with
-  alpha 0. Source: main/ppa_overlay.c. Badge: yes. Belongs: port-game display.md.
+- Likely (not yet confirmed): a PPA SRM with alpha_scale_ratio 0 fails (the overlay's 2-5 "PPA failures" a run, since the fades came in): skip items with
+  alpha 0. Source: main/ppa_overlay.c, 78c60a4. Badge: the failures yes, the cause not checked. Belongs: port-game display.md.
