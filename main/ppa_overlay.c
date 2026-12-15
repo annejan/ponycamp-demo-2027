@@ -126,11 +126,18 @@ static void draw_item(const ov_item_t* it, uint16_t* panel, size_t pw, size_t ph
         srm.alpha_update_mode = PPA_ALPHA_SCALE;
         srm.alpha_scale_ratio = it->alpha / 256.0f;
     }
+    const bool a8 = img->a8 != NULL;
+    if (a8) {  // alpha only: turned as grey bytes, the alpha applied in the blend
+        srm.in.buffer         = img->a8;
+        srm.in.srm_cm         = PPA_SRM_COLOR_MODE_GRAY8;
+        srm.out.srm_cm        = PPA_SRM_COLOR_MODE_GRAY8;
+        srm.alpha_update_mode = PPA_ALPHA_NO_CHANGE;
+    }
     if (ppa_do_scale_rotate_mirror(srm_client, &srm) != ESP_OK) {
         failures++;
         return;
     }
-    const ppa_blend_oper_config_t blend = {
+    ppa_blend_oper_config_t blend = {
         .in_bg =
             {
                 .buffer         = panel,
@@ -163,6 +170,15 @@ static void draw_item(const ov_item_t* it, uint16_t* panel, size_t pw, size_t ph
             },
         .mode = PPA_TRANS_MODE_BLOCKING,
     };
+    if (a8) {
+        blend.in_fg.blend_cm  = PPA_BLEND_COLOR_MODE_A8;
+        blend.fg_fix_rgb_val  = (color_pixel_rgb888_data_t){
+             .r = (it->rgb >> 16) & 255, .g = (it->rgb >> 8) & 255, .b = it->rgb & 255};
+        if (it->alpha < 255) {
+            blend.fg_alpha_update_mode = PPA_ALPHA_SCALE;
+            blend.fg_alpha_scale_ratio = it->alpha / 256.0f;
+        }
+    }
     if (ppa_do_blend(blend_client, &blend) != ESP_OK) {
         failures++;
         return;

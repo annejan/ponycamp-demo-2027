@@ -37,6 +37,13 @@ bool overlay_add(ov_frame_t* f, const ov_image_t* img, int x, int y, int w, int 
     it->h         = (uint16_t)h;
     it->alpha     = (uint8_t)(alpha > 255 ? 255 : alpha);
     it->mirror    = mirror;
+    it->rgb       = 0;
+    return true;
+}
+
+bool overlay_add_a8(ov_frame_t* f, const ov_image_t* img, int x, int y, int w, int h, int alpha, uint32_t rgb) {
+    if (img == NULL || img->a8 == NULL || !overlay_add(f, img, x, y, w, h, alpha, false)) return false;
+    f->items[f->count - 1].rgb = rgb & 0xFFFFFF;
     return true;
 }
 
@@ -52,6 +59,45 @@ ov_image_t* overlay_image_alloc(int w, int h) {
     memset(img->argb, 0, bytes);
     img->w = (uint16_t)w;
     img->h = (uint16_t)h;
+    return img;
+}
+
+ov_image_t* overlay_image_alloc_a8(int w, int h) {
+    ov_image_t* img = calloc(1, sizeof(*img));
+    if (img == NULL) return NULL;
+    const uint32_t bytes = ((uint32_t)w * (uint32_t)h + 127) & ~127u;
+    img->a8              = alloc_fn != NULL ? alloc_fn(bytes) : malloc(bytes);
+    if (img->a8 == NULL) {
+        free(img);
+        return NULL;
+    }
+    memset(img->a8, 0, bytes);
+    img->w = (uint16_t)w;
+    img->h = (uint16_t)h;
+    return img;
+}
+
+ov_image_t* overlay_text_a8(const text_font_t* font, const char* s) {
+    int w = text_width(font, s) + 4;
+    w     = (w + 1) & ~1;
+    ov_image_t* img = overlay_image_alloc_a8(w, font->height);
+    if (img == NULL) return NULL;
+    int x = 2;
+    for (; *s; s++) {
+        const unsigned c = (unsigned char)*s;
+        if (c < 32 || c >= 127) continue;
+        const text_glyph_t* g = &font->glyphs[c - 32];
+        for (int row = 0; row < font->height; row++) {
+            const uint8_t* a = font->alpha + g->offset + row * g->w;
+            for (int col = 0; col < g->w; col++) {
+                const int px = x + g->xoff + col;
+                if (px < 0 || px >= img->w) continue;
+                uint8_t* p = &img->a8[row * img->w + px];
+                if (a[col] > *p) *p = a[col];
+            }
+        }
+        x += g->adv;
+    }
     return img;
 }
 
@@ -130,6 +176,17 @@ void overlay_composite(const uint16_t* scene, const ov_frame_t* f, uint16_t* out
     for (int i = 0; f != NULL && i < f->count; i++) {
         const ov_item_t*  it  = &f->items[i];
         const ov_image_t* img = it->img;
+        if (img->a8 != NULL) {
+            for (int y = 0; y < it->h; y++) {
+                const uint8_t* row = img->a8 + (y * img->h / it->h) * img->w;
+                uint16_t*      dst = out + (it->y + y) * OV_W + it->x;
+                for (int x = 0; x < it->w; x++) {
+                    const uint32_t a = row[x * img->w / it->w] * it->alpha / 255;
+                    if (a) dst[x] = blend565(dst[x], it->rgb, a);
+                }
+            }
+            continue;
+        }
         for (int y = 0; y < it->h; y++) {
             const uint32_t* row = img->argb + (y * img->h / it->h) * img->w;
             uint16_t*       dst = out + (it->y + y) * OV_W + it->x;

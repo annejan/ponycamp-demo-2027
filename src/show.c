@@ -855,6 +855,7 @@ static const char greetings[] =
     "5711   *   Loonies   *   Triad   *   RBBS   *   ... and everyone at PonyCamp!          ";
 #define SCROLL_AMP   16
 #define SCROLL_SPEED 200.0f  // pixels a second
+#define SCROLL_W     (OV_W - 4)  // room for the shadow 3 to the right, at scale 1 (an even width)
 static ov_image_t* scroll_strip;
 static ov_image_t* scroll_pic[2];
 static int         scroll_flip;
@@ -867,13 +868,13 @@ static void overlay_init(void) {
     for (int i = 0; i < TEXTS; i++) {
         if (text_img[i] == NULL) text_img[i] = overlay_text(texts[i].font, texts[i].text, texts[i].colour, texts[i].font == &font_big_hi ? 5 : 3);
     }
-    if (scroll_strip == NULL) scroll_strip = overlay_text(&font_small_hi, greetings, 0xFFE060, 3);
+    if (scroll_strip == NULL) scroll_strip = overlay_text_a8(&font_small_hi, greetings);
 #ifndef ESP_PLATFORM
     extern char* getenv(const char*);  // not stdlib.h: its key_t
     if (getenv("R3D_LIST") && scroll_strip) fprintf(stderr, "SCROLL strip %d x %d\n", scroll_strip->w, scroll_strip->h);
 #endif
     for (int i = 0; i < 2 && scroll_strip != NULL; i++) {
-        if (scroll_pic[i] == NULL) scroll_pic[i] = overlay_image_alloc(OV_W, scroll_strip->h + 2 * SCROLL_AMP);
+        if (scroll_pic[i] == NULL) scroll_pic[i] = overlay_image_alloc_a8(SCROLL_W, scroll_strip->h + 2 * SCROLL_AMP);
     }
 }
 
@@ -882,10 +883,10 @@ static const ov_image_t* scroller(float u) {
     if (scroll_strip == NULL || scroll_pic[0] == NULL || scroll_pic[1] == NULL) return NULL;
     ov_image_t* pic = scroll_pic[scroll_flip ^= 1];
     const int   sw = scroll_strip->w, sh = scroll_strip->h;
-    const int   x0 = (int)(u * SCROLL_SPEED) - OV_W;  // in from the right
+    const int   x0 = (int)(u * SCROLL_SPEED) - SCROLL_W;  // in from the right
     // Each column's place in the strip (-1: none yet) and its wave height
-    static int16_t col_sx[OV_W], col_dy[OV_W];
-    for (int x = 0; x < OV_W; x++) {
+    static int16_t col_sx[SCROLL_W], col_dy[SCROLL_W];
+    for (int x = 0; x < SCROLL_W; x++) {
         const int sx = x0 + x;
         col_sx[x]    = (int16_t)(sx < 0 || sx >= sw ? -1 : sx);  // once, not round again
         col_dy[x]    = (int16_t)(SCROLL_AMP + (int)(SCROLL_AMP * sinf(x * 0.012f + u * 3.0f)));
@@ -894,10 +895,10 @@ static const ov_image_t* scroller(float u) {
     // of the strip (the wave moves a column at most 0.2 pixels from the
     // next); every pixel is written, so no clearing first
     for (int y = 0; y < pic->h; y++) {
-        uint32_t* dst = pic->argb + y * pic->w;
-        for (int x = 0; x < OV_W; x++) {
+        uint8_t* dst = pic->a8 + y * pic->w;
+        for (int x = 0; x < SCROLL_W; x++) {
             const int sy = y - col_dy[x];
-            dst[x]       = (col_sx[x] >= 0 && sy >= 0 && sy < sh) ? scroll_strip->argb[sy * sw + col_sx[x]] : 0u;
+            dst[x]       = (col_sx[x] >= 0 && sy >= 0 && sy < sh) ? scroll_strip->a8[sy * sw + col_sx[x]] : 0u;
         }
     }
     return pic;
@@ -930,11 +931,14 @@ void demo_overlay(ov_frame_t* f, uint32_t t_ms) {
     // the middle of the show
     if (scroll_strip != NULL) {
         const float s0 = fmaxf(0.5f * tl.finale1,
-                               tl.finale1 - DEMO_FADE_MS / 1000.0f - (scroll_strip->w + OV_W) / SCROLL_SPEED);
+                               tl.finale1 - DEMO_FADE_MS / 1000.0f - (scroll_strip->w + SCROLL_W) / SCROLL_SPEED);
         if (t > s0) {
             const ov_image_t* sc = scroller(t - s0);
             const float       in = smooth(s0, s0 + 1.0f, t);
-            if (sc != NULL) overlay_add(f, sc, 0, OV_H - sc->h - 6, sc->w, sc->h, (int)(255 * in), false);
+            if (sc != NULL) {  // the shadow 3 pixels down right, then the gold
+                overlay_add_a8(f, sc, 3, OV_H - sc->h - 3, sc->w, sc->h, (int)(255 * in), 0x140804);
+                overlay_add_a8(f, sc, 0, OV_H - sc->h - 6, sc->w, sc->h, (int)(255 * in), 0xFFE060);
+            }
         }
     }
 

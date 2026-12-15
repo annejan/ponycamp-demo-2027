@@ -19,9 +19,12 @@
 #define OV_MAX_ITEMS 16
 
 // ARGB8888, 0xAARRGGBB per pixel, rows of w, landscape. Allocate with
-// overlay_image_alloc: the PPA reads it as-is.
+// overlay_image_alloc: the PPA reads it as-is. Or alpha only, a byte a pixel
+// (a8, argb NULL; overlay_image_alloc_a8), drawn in the item's colour: a
+// quarter of the bytes to write and to move.
 typedef struct {
     uint32_t* argb;
+    uint8_t*  a8;
     uint16_t  w, h;
 } ov_image_t;
 
@@ -35,6 +38,7 @@ typedef struct {
     uint16_t          w, h;
     uint8_t           alpha;
     bool              mirror;
+    uint32_t          rgb;  // an a8 image's colour, 0xRRGGBB
 } ov_item_t;
 
 typedef struct ov_frame_s {
@@ -44,11 +48,16 @@ typedef struct ov_frame_s {
 
 // Adds an item, clipped to the panel by moving it inside; false when full.
 bool overlay_add(ov_frame_t* f, const ov_image_t* img, int x, int y, int w, int h, int alpha, bool mirror);
+// The same for an a8 image, in colour rgb (0xRRGGBB).
+bool overlay_add_a8(ov_frame_t* f, const ov_image_t* img, int x, int y, int w, int h, int alpha, uint32_t rgb);
 
 // The size the PPA gives `n` pixels scaled by `scale` (steps of 1/16).
 int overlay_scaled(int n, float scale);
 
 ov_image_t* overlay_image_alloc(int w, int h);
+ov_image_t* overlay_image_alloc_a8(int w, int h);
+// `s` as alpha only (no shadow: draw it twice, offset, in two colours).
+ov_image_t* overlay_text_a8(const text_font_t* font, const char* s);
 // "OV32" blob from tools/img2ov.py; NULL when it is not one.
 ov_image_t* overlay_image_load(const uint8_t* blob, uint32_t size);
 // `s` in `colour` (0xRRGGBB) with a dark shadow `shadow` pixels down right.
