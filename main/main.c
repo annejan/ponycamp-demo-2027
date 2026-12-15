@@ -487,7 +487,7 @@ void app_main(void) {
         if (xTaskCreatePinnedToCore(music_task, "music", 4096, NULL, 4, NULL, 0) == pdPASS &&
             tpk_audio_start(music_fill) == ESP_OK) {
             audio_on = true;
-            tpk_audio_set_volume(15);  // the night: the broker asks for 15
+            tpk_audio_set_volume(50);  // the badge's default; an unattended run turns it down below
         }
         ESP_LOGI(TAG, "Music: %lu ms a loop, %s", (unsigned long)music_length_ms(), audio_on ? "playing" : "no audio");
     } else {
@@ -501,6 +501,7 @@ void app_main(void) {
 #ifndef PONYCAMP_RELEASE
     char what[32];
     if (have_card && autorun_read(what, sizeof(what), &run_s)) {
+        if (audio_on) tpk_audio_set_volume(15);  // unattended runs: the broker asks for 15
         if (strcmp(what, "bench") == 0) {
             bench_s = true;
         } else if (strcmp(what, "probe") == 0) {
@@ -535,6 +536,15 @@ void app_main(void) {
                 event.args_action.state) {
                 phase_end(&phase);
                 leave();
+            }
+            if (audio_on && event.type == INPUT_EVENT_TYPE_NAVIGATION && event.args_navigation.state &&
+                (event.args_navigation.key == BSP_INPUT_NAVIGATION_KEY_VOLUME_UP ||
+                 event.args_navigation.key == BSP_INPUT_NAVIGATION_KEY_VOLUME_DOWN)) {
+                const bool up = event.args_navigation.key == BSP_INPUT_NAVIGATION_KEY_VOLUME_UP;
+                int        v  = tpk_audio_get_volume() + (up ? 10 : -10);
+                v             = v < 0 ? 0 : v > 100 ? 100 : v;
+                tpk_audio_set_volume(v);
+                ESP_LOGI(TAG, "Volume %d", v);
             }
             if (event.type == INPUT_EVENT_TYPE_NAVIGATION && event.args_navigation.state &&
                 event.args_navigation.key == BSP_INPUT_NAVIGATION_KEY_ESC) {
