@@ -846,7 +846,7 @@ static const ov_image_t* logo;
 static const char greetings[] =
     "See you in the pony field:   Pokon   *   Remi   *   Teddy   *   Bug   *   Lenneke   *   Anus   *   "
     "Geekabit   *   Ranzbak   *   Cuy   *   Renze   *   Spider   *   Relocker   *   StickyD   *   Suuz   *   "
-    "Els   *   Joyce   *   Jacinta   *   Sabje   *   Cinder   *   Niels   *   Stel   *   aula   *   "
+    "Joyce   *   Jacinta   *   Sabje   *   Cinder   *   Niels   *   Stel   *   Nastiya   *   "
     "bring a tent, a chair, a towel and an inflatable unicorn ...          "
     "deFEEST greets ...   badge.team   *   Desire   *   Fairlight   *   TempesT   *   Nuance   *   Haujobb   *   "
     "Rebels   *   The Solaris Agency   *   TRSI   *   Hokuto Force   *   Abyss-Connection   *   Extend   *   "
