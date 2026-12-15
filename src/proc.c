@@ -7,6 +7,14 @@
 
 #include "proc.h"
 
+#ifdef ESP_PLATFORM
+// Meshes and textures to PSRAM (see scene.c)
+#include "esp_heap_caps.h"
+#define PS_CAPS       (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+#define malloc(n)     heap_caps_malloc((n), PS_CAPS)
+#define realloc(p, n) heap_caps_realloc((p), (n), PS_CAPS)
+#endif
+
 #include "text.h"
 
 #include <math.h>

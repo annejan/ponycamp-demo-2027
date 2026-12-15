@@ -163,6 +163,10 @@ typedef struct {
     uint64_t sky, scene, particles, text;
     uint32_t line[16];
     int      line_n;
+    // the stage lines: sums over ST_FRAMES frames
+    render_stats_t st[2];
+    uint64_t       st_render, st_scene, st_core[2];
+    uint32_t       st_n, st_t_ms;
     int64_t  start_us;
     tpk_display_stats_t display0;  // last: phase_begin keeps it
 } phase_t;
@@ -187,7 +191,42 @@ static void phase_line(phase_t* p) {
     p->line_n = 0;
 }
 
-static void phase_frame(phase_t* p, uint32_t render_us) {
+// One "ST" line in the SD log every ST_FRAMES frames: where the frame time
+// went, by stage and core (averages, microseconds), and the show time
+#define ST_FRAMES 32
+static void stage_add(phase_t* p, uint32_t render_us, uint32_t t_ms, uint32_t scene_us) {
+    for (int c = 0; c < 2; c++) {
+        const render_stats_t q = render_stats(c);
+        render_stats_t*      a = &p->st[c];
+        a->vert_us += q.vert_us, a->tri_us += q.tri_us, a->bin_us += q.bin_us;
+        a->bg_us += q.bg_us, a->raster_us += q.raster_us, a->part_us += q.part_us, a->copy_us += q.copy_us;
+        a->verts += q.verts, a->tris += q.tris;
+        p->st_core[c] += render_band_us(c);
+    }
+    p->st_render += render_us;
+    p->st_scene += scene_us;
+    if (p->st_n++ == 0) p->st_t_ms = t_ms;
+    if (p->st_n < ST_FRAMES) return;
+    const uint32_t n = p->st_n;
+    char           buf[256];
+    char*          s = buf;
+    s += sprintf(s, "ST t%lu r%lu s%lu", (unsigned long)p->st_t_ms, (unsigned long)(p->st_render / n),
+                 (unsigned long)(p->st_scene / n));
+    for (int c = 0; c < 2; c++) {
+        const render_stats_t* a = &p->st[c];
+        s += sprintf(s, " | c%d %lu: v%lu t%lu b%lu g%lu r%lu p%lu c%lu nv%lu nt%lu", c,
+                     (unsigned long)(p->st_core[c] / n), (unsigned long)(a->vert_us / n),
+                     (unsigned long)(a->tri_us / n), (unsigned long)(a->bin_us / n), (unsigned long)(a->bg_us / n),
+                     (unsigned long)(a->raster_us / n), (unsigned long)(a->part_us / n),
+                     (unsigned long)(a->copy_us / n), (unsigned long)(a->verts / n), (unsigned long)(a->tris / n));
+    }
+    tpk_sdlog_printf("%s\n", buf);
+    memset(p->st, 0, sizeof(p->st));
+    p->st_render = p->st_scene = p->st_core[0] = p->st_core[1] = 0;
+    p->st_n                                              = 0;
+}
+
+static void phase_frame(phase_t* p, uint32_t render_us, uint32_t t_ms) {
     p->frames++;
     p->render_us += render_us;
     p->pixels += render_pixels_drawn();
@@ -198,6 +237,7 @@ static void phase_frame(phase_t* p, uint32_t render_us) {
         p->scene += st.scene;
         p->particles += st.particles;
         p->text += st.text;
+        stage_add(p, render_us, t_ms, st.scene);
     }
     if (render_us < p->min_us) p->min_us = render_us;
     if (render_us > p->max_us) p->max_us = render_us;
@@ -378,6 +418,12 @@ void app_main(void) {
         ESP_LOGE(TAG, "The display did not start");
         leave();
     }
+    // Start the present task now, while there is internal RAM for its
+    // stack: the renderer's tiles take 46K of it at the first frame, and
+    // without the task every present runs on the render thread (build 8)
+    fill(pictures[0], 0);
+    tpk_display_present_async(pictures[0]);
+    tpk_display_present_wait();
 
     // The scene: no data is a red screen for 3 s and a line in the log
     size_t   size = 0;
@@ -535,8 +581,13 @@ void app_main(void) {
         }
         const uint32_t render_us = (uint32_t)(esp_timer_get_time() - t0);
         tpk_display_present_async(pic);
-        phase_frame(&phase, render_us);
+        phase_frame(&phase, render_us, t_ms);
         frame++;
+        if (frame == 1) {
+            ESP_LOGI(TAG, "After the first frame: internal %u free, largest block %u",
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        }
         if ((frame & 63) == 0) {
             vTaskDelay(1);  // let the idle task and the log writer run
         }

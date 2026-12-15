@@ -24,6 +24,9 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef ESP_PLATFORM
+#include <stdio.h>
+#endif
 
 #include "render.h"
 
@@ -218,7 +221,8 @@ int render_project(const float p[3], int* x, int* y, int32_t* depth) {
 
 // ---------------------------------------------------------------- vertices
 
-static int sphere_visible(const render_obj_t* o, const float A[3][3], float sc) {
+// Visible at all; *radius_px: the sphere's radius on the screen, in pixels
+static int sphere_visible(const render_obj_t* o, const float A[3][3], float sc, float* radius_px) {
     const demo_mesh_t* m  = o->mesh;
     const float        lc[3] = {m->sphere[0] * sc, m->sphere[1] * sc, m->sphere[2] * sc};
     float              w[3], c[3];
@@ -231,7 +235,22 @@ static int sphere_visible(const render_obj_t* o, const float A[3][3], float sc) 
     const float nx = sqrtf(1 + kx * kx), ny = sqrtf(1 + ky * ky);
     if (c[0] - kx * c[2] > r * nx || -c[0] - kx * c[2] > r * nx) return 0;
     if (c[1] - ky * c[2] > r * ny || -c[1] - ky * c[2] > r * ny) return 0;
+    *radius_px = c[2] > r ? r * R.focal * HALF_W / c[2] : 1e9f;
     return 1;
+}
+
+// The LOD for an object of radius_px on the screen: the full mesh when big,
+// the copies with fewer triangles when small
+#define LOD_FULL_PX 40.0f
+#define LOD_MID_PX  14.0f
+static const demo_mesh_t* pick_lod(const demo_mesh_t* m, float radius_px) {
+    int want = radius_px >= LOD_FULL_PX ? -1 : radius_px >= LOD_MID_PX ? 0 : 1;
+#ifndef ESP_PLATFORM
+    const char* force = getenv("R3D_LOD");
+    if (force != NULL) want = atoi(force) - 1;  // 0 full, 1, 2
+#endif
+    while (want >= 0 && m->lod[want] == NULL) want--;
+    return want >= 0 ? m->lod[want] : m;
 }
 
 static inline float clamp01(float v) {
@@ -357,9 +376,9 @@ static void setup(core_t* k, const pvert_t* p0, const pvert_t* p1, const pvert_t
     k->ntris++;
 }
 
-// One object's triangles, from its vertices in k->verts
-static void object_triangles(core_t* k, const render_obj_t* o) {
-    const demo_mesh_t* m        = o->mesh;
+// One object's triangles (of mesh m, o's mesh or one of its LODs), from its
+// vertices in k->verts
+static void object_triangles(core_t* k, const render_obj_t* o, const demo_mesh_t* m) {
     const int          cull     = !o->two_sided;
     const int          emissive = o->emissive;
     for (uint32_t t = 0; t < m->triangle_count; t++) {
@@ -390,12 +409,15 @@ static uint64_t now(void);
 
 static void object_vertices(core_t* k, const render_obj_t* o) {
     const uint64_t     t0 = now();
-    const demo_mesh_t* m  = o->mesh;
     const float        sc = o->scale / UNIT / UNIT;  // mesh units to metres
-    float              A[3][3];
+    float              A[3][3], radius_px;
     rotation(o->rot, A);
-    if (!sphere_visible(o, A, sc)) return;
+    if (!sphere_visible(o, A, sc, &radius_px)) return;
+    const demo_mesh_t* m = pick_lod(o->mesh, radius_px);
     if (m->vertex_count > MAX_VERTS) return;
+#ifndef ESP_PLATFORM
+    const int before = k->ntris;
+#endif
     const float pos[3] = {o->pos[0] / UNIT, o->pos[1] / UNIT, o->pos[2] / UNIT};
     const float tw = (float)m->tex_w / UNIT, th = (float)m->tex_h / UNIT;  // uv units to texels
     for (uint32_t i = 0; i < m->vertex_count; i++) {
@@ -425,8 +447,16 @@ static void object_vertices(core_t* k, const render_obj_t* o) {
     k->stats.verts += m->vertex_count;
     const uint64_t t1 = now();
     k->stats.vert_us += (uint32_t)(t1 - t0);
-    object_triangles(k, o);
+    object_triangles(k, o, m);
     k->stats.tri_us += (uint32_t)(now() - t1);
+#ifndef ESP_PLATFORM
+    if (getenv("R3D_LIST")) {
+        float c[3];
+        to_camera(pos, c);
+        fprintf(stderr, "OBJ %-12s tris %5u set %5d dist %6.2f px %6.1f lod %d\n", m->name, (unsigned)m->triangle_count,
+                k->ntris - before, c[2], radius_px, m == o->mesh ? 0 : m == o->mesh->lod[0] ? 1 : 2);
+    }
+#endif
 }
 
 // Bins: which triangles touch which tile, in drawing order

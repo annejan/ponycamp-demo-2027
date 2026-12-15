@@ -11,7 +11,21 @@
 
 #include "demo.h"
 
+#ifdef ESP_PLATFORM
+// Everything here to PSRAM: malloc puts blocks under 16K in internal RAM,
+// and the meshes' many small arrays would take what the tasks' stacks and
+// the renderer's tiles need.
+#include "esp_heap_caps.h"
+#define PS_CAPS          (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+#define malloc(n)        heap_caps_malloc((n), PS_CAPS)
+#define calloc(n, s)     heap_caps_calloc((n), (s), PS_CAPS)
+#define realloc(p, n)    heap_caps_realloc((p), (n), PS_CAPS)
+#endif
+
 static char error[96];
+
+static int demo_mesh_prepare_one(demo_mesh_t* m);
+void       demo_mesh_free_lod(demo_mesh_t* l);
 
 const char* demo_error(void) {
     return error;
@@ -150,7 +164,198 @@ static void smooth_seams(demo_mesh_t* m) {
     free(sum);
 }
 
+// ------------------------------------------------------------------ LODs
+//
+// A simpler copy of a mesh by vertex clustering: the vertices in one cell of
+// a grid over the mesh's box become one, at their average place. Vertices
+// whose texture coordinates are far apart (both sides of a UV seam) keep one
+// vertex each, at that same place: no cracks, and no triangle stretched
+// across the texture. The triangles that lose a corner go.
+
+typedef struct {
+    uint32_t key_pos, key_uv, index;
+} lod_key_t;
+
+static int by_lod_key(const void* a, const void* b) {
+    const lod_key_t* p = a;
+    const lod_key_t* q = b;
+    if (p->key_pos != q->key_pos) return p->key_pos < q->key_pos ? -1 : 1;
+    if (p->key_uv != q->key_uv) return p->key_uv < q->key_uv ? -1 : 1;
+    return p->index < q->index ? -1 : p->index > q->index;
+}
+
+#define LOD_UV_CELLS 8  // across the texture
+
+static demo_mesh_t* make_lod(const demo_mesh_t* m, int grid) {
+    const uint32_t n = m->vertex_count;
+    int32_t        lo[3] = {INT32_MAX, INT32_MAX, INT32_MAX}, hi[3] = {INT32_MIN, INT32_MIN, INT32_MIN};
+    for (uint32_t v = 0; v < n; v++) {
+        for (int a = 0; a < 3; a++) {
+            const int32_t c = m->vertices[v * 3 + a];
+            if (c < lo[a]) lo[a] = c;
+            if (c > hi[a]) hi[a] = c;
+        }
+    }
+    int32_t ext = 1;
+    for (int a = 0; a < 3; a++) {
+        if (hi[a] - lo[a] > ext) ext = hi[a] - lo[a];
+    }
+    const int64_t cell = ext / grid + 1;
+
+    lod_key_t* keys    = malloc(n * sizeof(lod_key_t));
+    uint32_t*  remap   = malloc(n * sizeof(uint32_t));
+    int32_t*   verts   = malloc(n * 3 * sizeof(int32_t));
+    int32_t*   uvs     = malloc(n * 2 * sizeof(int32_t));
+    uint16_t*  tris    = malloc(m->triangle_count * 3 * sizeof(uint16_t));
+    demo_mesh_t* l     = calloc(1, sizeof(demo_mesh_t));
+    if (!keys || !remap || !verts || !uvs || !tris || !l) goto fail;
+
+    const int32_t uv_cell = 512 / LOD_UV_CELLS;
+    for (uint32_t v = 0; v < n; v++) {
+        uint32_t kp = 0;
+        for (int a = 0; a < 3; a++) {
+            const uint32_t c = (uint32_t)((m->vertices[v * 3 + a] - lo[a]) / cell);
+            kp               = kp * 1024u + (c & 1023u);
+        }
+        const int32_t u  = m->uvs[v * 2], w = m->uvs[v * 2 + 1];
+        const int32_t cu = (u >= 0 ? u : u - uv_cell + 1) / uv_cell, cw = (w >= 0 ? w : w - uv_cell + 1) / uv_cell;
+        keys[v]          = (lod_key_t){kp, (uint32_t)(cu & 0xffff) << 16 | (uint32_t)(cw & 0xffff), v};
+    }
+    qsort(keys, n, sizeof(lod_key_t), by_lod_key);
+
+    // One new vertex per (place, UV area); the place is the average of the
+    // whole cell, so every vertex of a cell lands on the same point
+    uint32_t out = 0;
+    for (uint32_t i = 0; i < n;) {
+        uint32_t j = i;
+        int64_t  sum[3] = {0, 0, 0};
+        while (j < n && keys[j].key_pos == keys[i].key_pos) {
+            for (int a = 0; a < 3; a++) sum[a] += m->vertices[keys[j].index * 3 + a];
+            j++;
+        }
+        const int32_t place[3] = {(int32_t)(sum[0] / (int64_t)(j - i)), (int32_t)(sum[1] / (int64_t)(j - i)),
+                                  (int32_t)(sum[2] / (int64_t)(j - i))};
+        for (uint32_t a = i; a < j;) {
+            uint32_t b     = a;
+            int64_t  su    = 0, sw = 0;
+            while (b < j && keys[b].key_uv == keys[a].key_uv) {
+                su += m->uvs[keys[b].index * 2];
+                sw += m->uvs[keys[b].index * 2 + 1];
+                remap[keys[b].index] = out;
+                b++;
+            }
+            for (int c = 0; c < 3; c++) verts[out * 3 + c] = place[c];
+            uvs[out * 2]     = (int32_t)(su / (int64_t)(b - a));
+            uvs[out * 2 + 1] = (int32_t)(sw / (int64_t)(b - a));
+            out++;
+            a = b;
+        }
+        i = j;
+    }
+
+    uint32_t nt = 0;
+    for (uint32_t t = 0; t < m->triangle_count; t++) {
+        const uint32_t a = remap[m->triangles[t * 3]], b = remap[m->triangles[t * 3 + 1]],
+                       c = remap[m->triangles[t * 3 + 2]];
+        const int32_t* pa = verts + a * 3;
+        const int32_t* pb = verts + b * 3;
+        const int32_t* pc = verts + c * 3;
+        // gone: two corners at one place (a seam keeps two vertices there)
+        if (memcmp(pa, pb, 12) == 0 || memcmp(pb, pc, 12) == 0 || memcmp(pa, pc, 12) == 0) continue;
+        tris[nt * 3]     = (uint16_t)a;
+        tris[nt * 3 + 1] = (uint16_t)b;
+        tris[nt * 3 + 2] = (uint16_t)c;
+        nt++;
+    }
+    if (nt == 0) goto fail;
+
+    memcpy(l->name, m->name, sizeof(l->name));
+    l->vertex_count   = out;
+    l->triangle_count = nt;
+    l->tex_w          = m->tex_w;
+    l->tex_h          = m->tex_h;
+    l->vertices       = realloc(verts, out * 3 * sizeof(int32_t));
+    l->uvs            = realloc(uvs, out * 2 * sizeof(int32_t));
+    l->triangles      = realloc(tris, nt * 3 * sizeof(uint16_t));
+    l->texels         = m->texels;
+    memcpy(l->center, m->center, sizeof(l->center));
+    memcpy(l->size, m->size, sizeof(l->size));
+    free(keys);
+    free(remap);
+    if (l->vertices == NULL || l->uvs == NULL || l->triangles == NULL || demo_mesh_prepare_one(l) != 0) {
+        demo_mesh_free_lod(l);
+        return NULL;
+    }
+    return l;
+
+fail:
+    free(keys);
+    free(remap);
+    free(verts);
+    free(uvs);
+    free(tris);
+    free(l);
+    return NULL;
+}
+
+void demo_mesh_free_lod(demo_mesh_t* l) {
+    if (l == NULL) return;
+    free(l->vertices);
+    free((void*)l->uvs);
+    free((void*)l->triangles);
+    free(l->vtx_normal);
+    free(l->tri_normal);
+    free(l->tri_centre);
+    free(l);
+}
+
+// What the LODs keep of the full mesh's triangles, at most
+static const float lod_share[DEMO_LODS] = {0.35f, 0.12f};
+// The grids tried, cells across the mesh's longest side, finest first
+static const int lod_grids[] = {40, 32, 26, 21, 17, 14, 12, 10, 8, 7, 6, 5, 4, 3};
+#define LOD_MIN_TRIANGLES 300  // fewer: low-poly already; a copy loses heads and horns
+
 int demo_mesh_prepare(demo_mesh_t* m) {
+    if (demo_mesh_prepare_one(m) != 0) return -1;
+    for (int i = 0; i < DEMO_LODS; i++) {
+        demo_mesh_free_lod(m->lod[i]);
+        m->lod[i] = NULL;
+    }
+    if (m->triangle_count < LOD_MIN_TRIANGLES) return 0;
+    size_t g = 0;
+    for (int i = 0; i < DEMO_LODS; i++) {
+        // the finest grid that keeps at most this LOD's share
+        const uint32_t want = (uint32_t)(m->triangle_count * lod_share[i]);
+        demo_mesh_t*   l    = NULL;
+        for (; g < sizeof(lod_grids) / sizeof(lod_grids[0]); g++) {
+            demo_mesh_t* t = make_lod(m, lod_grids[g]);
+            if (t != NULL && t->triangle_count <= want) {
+                l = t;
+                break;
+            }
+            demo_mesh_free_lod(t);
+        }
+        if (l != NULL && i > 0 && l->triangle_count >= m->lod[i - 1]->triangle_count) {
+            demo_mesh_free_lod(l);  // a coarser grid can keep more
+            l = NULL;
+        }
+        if (l == NULL) break;
+        // the copy is culled and sorted with the full mesh's sphere
+        memcpy(l->sphere, m->sphere, sizeof(l->sphere));
+        m->lod[i] = l;
+        g++;
+    }
+#ifndef ESP_PLATFORM
+    if (getenv("R3D_LIST")) {
+        fprintf(stderr, "LOD %-12s %5u", m->name, (unsigned)m->triangle_count);
+        for (int i = 0; i < DEMO_LODS; i++) fprintf(stderr, " %5u", m->lod[i] ? (unsigned)m->lod[i]->triangle_count : 0u);
+        fprintf(stderr, "\n");
+    }
+#endif
+    return 0;
+}
+
+static int demo_mesh_prepare_one(demo_mesh_t* m) {
     // Bounding sphere: the middle of the box, and the farthest vertex from it
     int32_t lo[3] = {INT32_MAX, INT32_MAX, INT32_MAX}, hi[3] = {INT32_MIN, INT32_MIN, INT32_MIN};
     for (uint32_t v = 0; v < m->vertex_count; v++) {
