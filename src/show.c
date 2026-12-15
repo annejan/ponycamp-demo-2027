@@ -876,17 +876,24 @@ static void overlay_init(void) {
 static const ov_image_t* scroller(float u) {
     if (scroll_strip == NULL || scroll_pic[0] == NULL || scroll_pic[1] == NULL) return NULL;
     ov_image_t* pic = scroll_pic[scroll_flip ^= 1];
-    memset(pic->argb, 0, (size_t)pic->w * pic->h * 4);
-    const int sw = scroll_strip->w, sh = scroll_strip->h;
-    const int x0 = (int)(u * 150.0f) - OV_W;  // 150 pixels a second, in from the right
+    const int   sw = scroll_strip->w, sh = scroll_strip->h;
+    const int   x0 = (int)(u * 150.0f) - OV_W;  // 150 pixels a second, in from the right
+    // Each column's place in the strip (-1: none yet) and its wave height
+    static int16_t col_sx[OV_W], col_dy[OV_W];
     for (int x = 0; x < OV_W; x++) {
-        int sx = x0 + x;
-        if (sx < 0) continue;
-        sx %= sw;
-        const int dy = SCROLL_AMP + (int)(SCROLL_AMP * sinf(x * 0.012f + u * 3.0f));
-        const uint32_t* src = scroll_strip->argb + sx;
-        uint32_t*       dst = pic->argb + dy * pic->w + x;
-        for (int y = 0; y < sh; y++) dst[y * pic->w] = src[y * sw];
+        const int sx = x0 + x;
+        col_sx[x]    = (int16_t)(sx < 0 ? -1 : sx % sw);
+        col_dy[x]    = (int16_t)(SCROLL_AMP + (int)(SCROLL_AMP * sinf(x * 0.012f + u * 3.0f)));
+    }
+    // Row by row: the writes run along the picture, and the reads along a row
+    // of the strip (the wave moves a column at most 0.2 pixels from the
+    // next); every pixel is written, so no clearing first
+    for (int y = 0; y < pic->h; y++) {
+        uint32_t* dst = pic->argb + y * pic->w;
+        for (int x = 0; x < OV_W; x++) {
+            const int sy = y - col_dy[x];
+            dst[x]       = (col_sx[x] >= 0 && sy >= 0 && sy < sh) ? scroll_strip->argb[sy * sw + col_sx[x]] : 0u;
+        }
     }
     return pic;
 }

@@ -283,6 +283,10 @@ Log: bench/2026-12-15-build8-pony-field-log.txt.
 
 ## Lessons for the skill
 
+- tpk_display_present_async() creates its present task at the first call. When internal RAM is short by then, the creation fails, and every present runs on the caller's thread with an ESP_LOGW each frame (2750 warnings in build 8, about 9 ms a frame lost). Start the task right after tpk_display_init(): present a picture with present_async and wait. The kit should warn once and could give the stack PSRAM. Source: port-kit tpk_display.c:452-457; main/main.c (2ba7468). Badge: yes. Belongs: port-game display.md, and a port-kit issue.
+- With CONFIG_SPIRAM_USE_MALLOC and ALWAYSINTERNAL=16384, every malloc under 16K goes to internal RAM. Many small mesh arrays (normals, per-triangle data) took ~200K of it. Routing them to PSRAM (heap_caps_malloc in scene.c and proc.c) raised free internal RAM from 48K to 256K. Source: src/scene.c, src/proc.c (2ba7468). Badge: yes. Belongs: port-game storage-memory.md.
+- Count triangles per object before you optimise a rasterizer. Eight 5 px bitterballen had 2091 triangles, and the "every triangle costs" curve was mostly tiny objects. Vertex-clustering LODs, made at load time and chosen by radius on the screen, halved the triangles with the same picture. Keep low-poly meshes (<300 triangles) out: a copy loses heads and horns. Source: src/scene.c make_lod, src/r3d.c pick_lod (2ba7468). Badge: pending. Belongs: port-game symptoms/6-slow.md.
+
 - A probe or bench run that renders without presenting leaves the panel
   black for its whole length; the human watching took it for a crash.
   Present every few frames, outside the timing. Source: main/main.c
