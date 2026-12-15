@@ -1,0 +1,28 @@
+{
+  "name": "PonyCamp demo 2027",
+  "description": "A real-time 3D invitation to PonyCamp 2027 (12-15 August) by deFEEST - the pony field at sunset and at night with the campfire and fireworks. Its song and models load from /sd/ponycamp on the SD card.",
+  "repository_url": "https://github.com/annejan/ponycamp-demo-2027",
+  "categories": [
+    "demos"
+  ],
+  "version": "0.1.19",
+  "icon": {
+    "16x16": "icon16.png",
+    "32x32": "icon32.png",
+    "64x64": "icon64.png"
+  },
+  "author": "Kloot and Anus (deFEEST)",
+  "license_type": "MIT AND CC0-1.0",
+  "license_file": "LICENSE",
+  "application": [
+    {
+      "targets": [
+        "tanmatsu"
+      ],
+      "revision": 19,
+      "bsp_version": 2,
+      "type": "appfs",
+      "executable": "ponycamp.bin"
+    }
+  ]
+}
