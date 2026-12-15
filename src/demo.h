@@ -72,6 +72,13 @@ int demo_set_song(const char* map, char* error, int error_size);
 // The overlay of the frame at t_ms, at OV_W x OV_H (src/overlay.h)
 struct ov_frame_s;
 void demo_overlay(struct ov_frame_s* f, uint32_t t_ms);
+
+// The end: the last DEMO_FADE_MS of a pass go to black. demo_fade_k gives the
+// brightness, 0 to 256, at `at` ms of a pass of `total` ms; demo_fade darkens
+// the picture and the overlay's items (f may be NULL) by it.
+#define DEMO_FADE_MS 4000
+uint32_t demo_fade_k(uint32_t at, uint32_t total);
+void     demo_fade(uint16_t* fb, struct ov_frame_s* f, uint32_t k);
 // The deFEEST logo for the overlay (an ov_image_t), or NULL
 void demo_set_logo(const void* img);
 

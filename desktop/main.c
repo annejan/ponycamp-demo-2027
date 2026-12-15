@@ -169,6 +169,7 @@ int main(int argc, char** argv) {
         } else {
             demo_render(fb, at);
             demo_overlay(&ov, at);
+            demo_fade(fb, &ov, demo_fade_k(at, demo_length_ms()));
         }
         overlay_composite(fb, &ov, panel);
         printf("%u triangles, %u pixels drawn\n", (unsigned)render_triangles_drawn(),
@@ -280,6 +281,7 @@ int main(int argc, char** argv) {
         } else {
             demo_render(fb, now);
             demo_overlay(&ov, now);
+            demo_fade(fb, &ov, demo_fade_k(now % demo_length_ms(), demo_length_ms()));
         }
         render += SDL_GetPerformanceCounter() - t0;
         frames++;

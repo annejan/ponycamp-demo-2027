@@ -1171,3 +1171,19 @@ void demo_render(uint16_t* fb, uint32_t t_ms) {
     stages.particles = 0;  // drawn in the tiles, with the scene
     stages.text      = 0;  // the overlay draws the text: demo_overlay
 }
+
+uint32_t demo_fade_k(uint32_t at, uint32_t total) {
+    if (at >= total) return 0;
+    return at + DEMO_FADE_MS > total ? (total - at) * 256 / DEMO_FADE_MS : 256;
+}
+
+void demo_fade(uint16_t* fb, ov_frame_t* f, uint32_t k) {
+    if (k >= 256) return;
+    for (int i = 0; i < DEMO_W * DEMO_H; i++) {
+        const uint32_t c = fb[i];
+        const uint32_t r = ((c >> 11) * k) >> 8, g = (((c >> 5) & 63) * k) >> 8, b = ((c & 31) * k) >> 8;
+        fb[i]            = (uint16_t)((r << 11) | (g << 5) | b);
+    }
+    if (f != NULL)
+        for (int i = 0; i < f->count; i++) f->items[i].alpha = (uint8_t)(f->items[i].alpha * k >> 8);
+}

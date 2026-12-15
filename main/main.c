@@ -12,7 +12,8 @@
 //
 // /sd/ponycamp/autorun.txt (debug builds): line 1 "show", "bench" or "probe", line 2
 // the seconds (for the bench: for each of 1, 2 and 4 copies). The run then
-// leaves by itself. Without it the show loops: keys 1 to 9 switch to the
+// leaves by itself. Without it the show plays once, fades to black in its
+// last DEMO_FADE_MS and goes back to the launcher: keys 1 to 9 switch to the
 // bench with that many copies, 0 back to the show, Esc leaves.
 
 #include <stdio.h>
@@ -279,6 +280,19 @@ static void music_task(void* arg) {
     (void)arg;
     for (;;) {
         if (!music_pump()) vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
+// The end of the show: its last DEMO_FADE_MS go to black (demo_fade), then it leaves
+// How far into its one pass the show is, and how long that pass is
+static void show_pass(int64_t start_us, uint32_t* at, uint32_t* total) {
+    const uint32_t len = music_length_ms();
+    if (audio_on && len > 0) {
+        *at    = music_ms();
+        *total = len;
+    } else {
+        *at    = (uint32_t)((esp_timer_get_time() - start_us) / 1000);
+        *total = demo_length_ms();
     }
 }
 
@@ -579,6 +593,17 @@ void app_main(void) {
             tpk_display_present_wait();
             continue;
         }
+        uint32_t fade_k = 256;  // 256: no fade
+        if (phase.copies == 0) {
+            uint32_t at, total;
+            show_pass(start_us, &at, &total);
+            if (at + 40 >= total) {  // black: before the music starts over
+                ESP_LOGI(TAG, "Show ended after %lu ms", (unsigned long)at);
+                phase_end(&phase);
+                leave();
+            }
+            fade_k = demo_fade_k(at, total);
+        }
         const int64_t t0 = esp_timer_get_time();
         const uint32_t t_ms = phase.copies > 0 ? (uint32_t)((t0 - start_us) / 1000) : show_ms(start_us);
         if (phase.copies > 0) {
@@ -591,6 +616,7 @@ void app_main(void) {
             ov->count = 0;
             if (phase.copies == 0) demo_overlay(ov, t_ms);
         }
+        demo_fade(pic, ov, fade_k);
         const uint32_t render_us = (uint32_t)(esp_timer_get_time() - t0);
         tpk_display_present_async(pic);
         phase_frame(&phase, render_us, t_ms);
