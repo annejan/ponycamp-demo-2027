@@ -10,7 +10,7 @@
 // Every frame's render time goes to the SD log, 16 to a line, and a
 // summary per phase (the show, or a number of bench copies).
 //
-// /sd/ponycamp/autorun.txt (debug builds): line 1 "show" or "bench", line 2
+// /sd/ponycamp/autorun.txt (debug builds): line 1 "show", "bench" or "probe", line 2
 // the seconds (for the bench: for each of 1, 2 and 4 copies). The run then
 // leaves by itself. Without it the show loops: keys 1 to 9 switch to the
 // bench with that many copies, 0 back to the show, Esc leaves.
@@ -293,9 +293,11 @@ static uint32_t show_ms(int64_t start_us) {
     return (uint32_t)((esp_timer_get_time() - start_us) / 1000);
 }
 
-// Where the time of a frame goes: the show at 120 fixed moments, with the
-// renderer's switches (RENDER_DEBUG_*), on two cores and on one.
-static void probe(uint16_t* pic) {
+// Where the time of a frame goes: the show at 120 fixed moments, 0.1 s apart
+// from `start_s`, with the renderer's switches (RENDER_DEBUG_*), on two cores
+// and on one.
+static void probe(uint16_t* pic, unsigned start_s) {
+    ESP_LOGI(TAG, "PROBE from %u s to %u s", start_s, start_s + 12);
     static const struct {
         int         flags, two;
         const char* name;
@@ -314,7 +316,7 @@ static void probe(uint16_t* pic) {
         const int n    = 120;
         for (int i = 0; i < n; i++) {
             const int64_t t0 = esp_timer_get_time();
-            demo_render(pic, (uint32_t)i * 500);
+            demo_render(pic, start_s * 1000u + (uint32_t)i * 100);
             const uint32_t us = (uint32_t)(esp_timer_get_time() - t0);
             total += us;
             if (us > worst) worst = us;
@@ -503,7 +505,7 @@ void app_main(void) {
             bench_s = true;
         } else if (strcmp(what, "probe") == 0) {
             ESP_LOGI(TAG, "AUTORUN start: probe");
-            probe(pictures[0]);
+            probe(pictures[0], run_s);
             ESP_LOGI(TAG, "AUTORUN done");
             leave();
         } else if (strcmp(what, "show") != 0) {
