@@ -344,3 +344,13 @@ Log: bench/2026-12-15-build8-pony-field-log.txt.
   small triangle plus 4.2 ms a frame of fixed cost. Source: this
   repository, bench/2026-12-14-build1-log.txt (8429a47). Badge: yes.
   Belongs: port-game `references/other-ports.md`.
+
+### The human's answers (2026-12-15, morning)
+
+- Push port-kit 0cedac6: yes. Pushed to annejan/tanmatsu-port-kit master.
+- The demo's repository: a new one on GitHub, public:
+  https://github.com/annejan/ponycamp-demo-2027 (8eb1848 first push).
+- The crew handles in the scroller are OK to publish.
+- Credits: Kloot and Anus. The finale shows "by Kloot & Anus".
+- The anthem take: not heard yet. share.SONGS: not yet. The music repo
+  stays unpushed.
