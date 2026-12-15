@@ -272,6 +272,15 @@ screen; it stays in the song's words), "no uploading" and "make it its own
   the goats, the peacocks and the chicken). Its map is the template's:
   0 intro, 16 riff, 32 verse, 48 chorus, 64 break, 72 build, 80 chorus, 96 outro.
 
+### Build 8 on the badge (2026-12-15 01:14, 400x240)
+
+The pony field with Saddle Up: 150 s show, timed exit, no errors, the song
+map loaded (Show: 212000 ms). 18.3 fps shown (2750 frames); render average
+45.38 ms (min 23.11, max 111.70), scene 44.13 ms of it, overlay 2.56 ms a
+frame, 0 PPA failures, 3375 triangles. Up from 14.5 fps (build 2). 25 fps
+needs the scene under 40 ms: the 111 ms worst frames come first.
+Log: bench/2026-12-15-build8-pony-field-log.txt.
+
 ## Lessons for the skill
 
 - A probe or bench run that renders without presenting leaves the panel
