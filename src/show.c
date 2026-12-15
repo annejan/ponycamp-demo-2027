@@ -442,7 +442,7 @@ static const key_t views[VIEWS] = {
 
 // The talk: lines the show says in order, one or two per section
 enum { T_PONYCAMP, T_2027, T_RIDES, T_COUNTRY, T_WESTERN, T_DATES, T_AUGUST, T_PONIES, T_STARS, T_SADDLE,
-       T_ZONDER, T_KUT, T_MET, T_ALTIJD, T_STOKE, T_FINAL, T_FINAL2, T_PRODUCTION, TEXTS };
+       T_ZONDER, T_KUT, T_MET, T_ALTIJD, T_STOKE, T_FINAL, T_FINAL2, T_PRODUCTION, T_CREDITS, TEXTS };
 #define GOLD  0xFFD200
 #define CREAM 0xFFF4B0
 static const struct {
@@ -468,6 +468,7 @@ static const struct {
     {&font_big_hi, "PonyCamp 2027", GOLD},
     {&font_small_hi, "12 - 15 August", CREAM},
     {&font_small_hi, "a deFEEST production", CREAM},
+    {&font_small_hi, "by Kloot & Anus", GOLD},
 };
 
 typedef struct {
@@ -622,6 +623,7 @@ static void timeline_build(void) {
         cue(T_FINAL, tl.finale0 + 1.0f, tl.finale1 - 1.0f, 40);
         cue(T_FINAL2, tl.finale0 + 2.0f, tl.finale1 - 1.0f, 130);
         cue(T_PRODUCTION, tl.finale0 + 4.0f, tl.finale1 - 1.0f, 318);
+        cue(T_CREDITS, tl.finale0 + 5.0f, tl.finale1 - 1.0f, 356);
     }
 
     // Fireworks: at the night's choruses, all through the drops, at the outro
