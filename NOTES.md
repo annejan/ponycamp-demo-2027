@@ -316,6 +316,13 @@ Full 211 s show, unattended, volume 25 (the human: "if you turn the sound down t
 - Next candidates: the scroller as an A8 strip written in the panel's orientation and blended with a fixed
   colour (no SRM); tri_t smaller or in internal RAM per tile.
 
+### Release (2026-12-16)
+
+The human: "ponycamp is not for the app repository". Tags and pushes to GitHub
+are fine; no pull request to the app repository. The badge gets the demo from
+the SD card: `/sd/apps/com.annejan.ponycamp2027`, with its data in
+`/sd/ponycamp`. v0.1.20 is build 20 (3274319).
+
 ## Lessons for the skill
 
 - tpk_display_present_async() creates its present task at the first call. When internal RAM is short by then, the creation fails, and every present runs on the caller's thread with an ESP_LOGW each frame (2750 warnings in build 8, about 9 ms a frame lost). Start the task right after tpk_display_init(): present a picture with present_async and wait. The kit should warn once and could give the stack PSRAM. Source: port-kit tpk_display.c:452-457; main/main.c (2ba7468). Badge: yes. Belongs: port-game display.md, and a port-kit issue.
