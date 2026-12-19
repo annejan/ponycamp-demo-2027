@@ -6,13 +6,14 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <stdlib.h>
+
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
 static void* big_alloc(size_t n) {
     return heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 }
 #else
-#include <stdlib.h>
 #define big_alloc malloc
 #endif
 
@@ -68,7 +69,19 @@ int crew_load(uint8_t* b, size_t size) {
         if (nb > CREW_BONES || nv > STAGE_VERTS || nt > 65535) return -1;
         if (bones + nb * 16 > size || verts + (size_t)nv * sizeof(stage_vtx_t) > size || tris + (size_t)nt * 6 > size) return -1;
         a->nbones = (int)nb, W.bones[who] = (const bone_t*)(b + bones);
-        a->mesh[i % STAGE_LODS] = (stage_mesh_t){.v = (const stage_vtx_t*)(b + verts), .tris = (const uint16_t*)(b + tris), .nv = (uint16_t)nv, .nt = (uint16_t)nt};
+        const stage_vtx_t* v = (const stage_vtx_t*)(b + verts);
+        float(*place)[5] = malloc(nv * sizeof(*place));
+        for (uint32_t j = 0; place != NULL && j < nv; j++) {
+            memcpy(place[j], v[j].p, 12);
+            place[j][3] = v[j].u, place[j][4] = v[j].v;
+        }
+        static const float slip[STAGE_LODS] = {3, 6, 12, 1e9f};  // less detail, less care; the shadow has no texture
+        const int nq = place != NULL ? stage_pair((uint16_t*)(b + tris), (int)nt, (const float(*)[5])place, 0.02f, slip[i % STAGE_LODS]) : 0;
+        free(place);
+        a->mesh[i % STAGE_LODS] = (stage_mesh_t){.v = v, .quads = (const uint16_t*)(b + tris), .nv = (uint16_t)nv, .nq = (uint16_t)nq, .nt = (uint16_t)(nt - (uint32_t)nq * 2)};
+#ifndef ESP_PLATFORM
+        if (getenv("CREW_LIST")) printf("%s: %u vertices, %u triangles, %d quads\n", (const char*)h, (unsigned)nv, (unsigned)nt, nq);
+#endif
         a->centre = who < PEOPLE ? 1.0f : 0.6f;
         a->radius = who < PEOPLE ? 1.15f : who >= POWER ? 2.2f : 1.3f;
         a->shadow = who < POWER;

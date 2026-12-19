@@ -123,7 +123,7 @@ static void trim_cards(void) {
     }
 }
 
-static int load_set(const uint8_t* b, size_t size) {
+static int load_set(uint8_t* b, size_t size) {
     memset(&C, 0, sizeof(C));
     C.card  = big_alloc(MAX_CARD * sizeof(C.card[0]));
     C.own_k = big_alloc(MAX_CARD * sizeof(C.own_k[0]));
@@ -143,9 +143,11 @@ static int load_set(const uint8_t* b, size_t size) {
         stage_chunk_t* c = &C.chunk[i];
         const uint32_t  v = u32(p), t = u32(p + 4), nv = u32(p + 8), nt = u32(p + 12), tex = u32(p + 16);
         if (v + (size_t)nv * 20 > size || t + (size_t)nt * 6 > size || tex >= (uint32_t)C.ntex) return fail("a chunk is cut off");
-        c->verts = (const float*)(b + v), c->tris = (const uint16_t*)(b + t);
+        c->verts = (const float*)(b + v), c->quads = (const uint16_t*)(b + t);
         c->nv = (uint16_t)nv, c->nt = (uint16_t)nt, c->tex = &C.tex[tex];
         c->mode = (uint8_t)u32(p + 20), c->two_sided = (uint8_t)u32(p + 24);
+        c->nq = (uint16_t)stage_pair((uint16_t*)(b + t), (int)nt, (const float(*)[5])(b + v), 0.03f, 1.0f);
+        c->nt = (uint16_t)(nt - c->nq * 2u);
         memcpy(&c->density, p + 28, 4);
         memcpy(c->sphere, p + 32, 16);
     }

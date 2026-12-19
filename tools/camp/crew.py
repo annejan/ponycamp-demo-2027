@@ -166,6 +166,7 @@ class Body:
     def tube(self, bone, path, cellname, segs=8, cap=2, flip=False, side=(1, 0, 0)):
         """path: (x, y, z, rx[, ry]) per ring; round at both ends when cap. side:
         where the ring's rx points. u 0.5 is at the front (+z) of an upright tube."""
+        round_ = segs
         segs = max(4, int(round(segs * self.q)))
         cap = max(1, int(round(cap * self.q))) if cap else 0
         if self.q < 0.4:
@@ -174,8 +175,11 @@ class Body:
         RX = np.array([q[3] for q in path], np.float32)
         RY = np.array([q[4] if len(q) > 4 else q[3] for q in path], np.float32)
         if self.q < 0.7 and len(P) > 3:  # the coarse copy: fewer rings
-            keep = sorted({0, len(P) // 2, len(P) - 1})
+            keep = sorted({0, 1 + int(np.argmax((RX * RY)[1:-1])), len(P) - 1})  # with its widest
             P, RX, RY = P[keep], RX[keep], RY[keep]
+        # fewer corners, as much area: no thinner, and nothing shows through
+        wide = np.sqrt((2 * np.pi / segs) / np.sin(2 * np.pi / segs) / ((2 * np.pi / round_) / np.sin(2 * np.pi / round_)))
+        RX, RY = RX * wide, RY * wide
         T = np.gradient(P, axis=0) if len(P) > 2 else np.repeat((P[-1] - P[0])[None], len(P), 0)
         T /= np.maximum(np.linalg.norm(T, axis=1, keepdims=True), 1e-6)
         rings = []

@@ -27,8 +27,8 @@ enum { STAGE_OPAQUE, STAGE_GROUND, STAGE_CUTOUT, STAGE_SKY, STAGE_WATER };
 
 typedef struct {
     const float*        verts;  // x, y, z in metres, u, v in texels
-    const uint16_t*     tris;
-    uint16_t            nv, nt;
+    const uint16_t*     quads;  // 4 numbers each, then the triangles, 3 each (stage_pair)
+    uint16_t            nv, nq, nt;
     float               sphere[4];  // metres
     const stage_tex_t* tex;
     float               density;  // texels a metre, to choose the level
@@ -85,8 +85,8 @@ typedef struct {
 // Stiff parts on bones
 typedef struct {
     const stage_vtx_t* v;
-    const uint16_t*    tris;
-    uint16_t           nv, nt;
+    const uint16_t*    quads;  // 4 numbers each, then the triangles, 3 each (stage_pair)
+    uint16_t           nv, nq, nt;
 } stage_mesh_t;
 
 typedef struct {
@@ -132,6 +132,8 @@ int  stage_init(void);
 #define STAGE_MOODS 3
 int  stage_actor_texture(int mood, const uint16_t* px, const float night[3], const float fire[3]);
 void stage_draw(uint16_t* fb, const stage_frame_t* f);
+// For the loaders: makes quads of the triangles that are halves of one
+int  stage_pair(uint16_t* tris, int nt, const float (*place)[5], float bend, float slip);
 
 void stage_set_clock(uint64_t (*now_us)(void));
 void stage_set_worker(void (*start)(void (*fn)(void)), void (*join)(void));

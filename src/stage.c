@@ -4,7 +4,7 @@
 // The story's renderer, made for the ESP32-P4: two cores at 360 MHz, 64-byte
 // cache lines, and PSRAM where a miss costs some 230 cycles. So:
 //
-//  - A triangle that is set up is one cache line, its corners in sixteenths
+//  - A triangle or quad that is set up is one cache line, its corners in sixteenths
 //    of a pixel, and the tiles walk its edges with additions.
 //  - An actor's vertices go from the bone straight to the screen, and their
 //    lights are two numbers, how much night and how much fire.
@@ -98,35 +98,38 @@ typedef struct {
 } sv_t;
 
 enum { K_BAKED, K_GROUND, K_CUTOUT, K_TUFT, K_WATER, K_SKY, K_ACTOR, K_SMALL };  // K_SMALL: of an actor, with one light
-#define F_RIGHT 1  // the middle corner is to the right of the long edge
+#define F_QUAD  1  // four corners
 #define F_PERSP 2  // planes of u/z and v/z
 
 typedef struct {
-    int16_t x[3], y[3];  // from top to bottom
+    int16_t x[4], y[4];  // clockwise from the top one; sixteenths
     uint8_t kind, tex, level, flags;
     // planes, at the middle of the pixel with corner 0 in it; to the right; down
     int32_t z, zx, zy;  // 1/z in DEPTH
     union {
-        struct {
-            int32_t u, ux, uy, v, vx, vy;  // 16.16, texels of its level
-        } i;
-        struct {
-            float u, ux, uy, v, vx, vy;  // F_PERSP: u/z, v/z in texels of level 0
-        } f;
-    };
-    union {
-        int16_t l[6];  // K_ACTOR: the night at corner 0, to the right, down; the fire
-        struct {
-            uint16_t ka, kb;  // the others: 0 to 32
+        struct {  // what stands still
+            union {
+                struct {
+                    int32_t u, ux, uy, v, vx, vy;  // 16.16, texels of its level
+                } i;
+                struct {
+                    float u, ux, uy, v, vx, vy;  // F_PERSP: u/z, v/z in texels of level 0
+                } f;
+            };
+            uint16_t ka, kb;  // sky and tufts: their light, 0 to 32
             float    rho;     // F_PERSP: texels to a pixel at 1 m
-            uint32_t spare;
-        } k;
+        };
+        struct {  // actors
+            int32_t u, v;
+            int16_t ux, uy, vx, vy;  // 8.8
+            int16_t l[6];            // the night at corner 0, to the right, down; the fire
+        } a;
     };
 } tri_t;
 _Static_assert(sizeof(tri_t) == 64, "a triangle is one cache line");
 
 typedef struct {
-    int16_t x[3], y[3];
+    int16_t x[4], y[4];
     uint8_t tx0, ty0, tx1, ty1, flags, spare[3];
 } shade_t;
 
@@ -348,46 +351,97 @@ typedef struct {
 
 #define DEPTH 268435456.0f  // 1/z = 1; the near plane is at 4
 
-INLINE void setup(core_t* k, const sv_t* a, const sv_t* b, const sv_t* c, const how_t* h, const int actor) {
-    int64_t area = (int64_t)(b->sx - a->sx) * (c->sy - a->sy) - (int64_t)(c->sx - a->sx) * (b->sy - a->sy);
-    if (area == 0 || (area > 0 && h->cull)) return;
+INLINE int16_t fit16(float v) {
+    return (int16_t)minf(maxf(v, -32000.0f), 32000.0f);
+}
+
+// The corners, clockwise from the top one; which way they came does not matter
+INLINE void corners(const sv_t* const* v, int n, int clockwise, int16_t* x, int16_t* y) {
+    int top = 0;
+    for (int i = 1; i < n; i++)
+        if (v[i]->sy < v[top]->sy) top = i;
+    for (int i = 0, at = top; i < n; i++) {
+        x[i] = v[at]->sx, y[i] = v[at]->sy;
+        if (clockwise) at = at == n - 1 ? 0 : at + 1;
+        else at = at == 0 ? n - 1 : at - 1;
+    }
+}
+
+INLINE int64_t cross(const sv_t* a, const sv_t* b, const sv_t* c) {  // twice the area; > 0: clockwise
+    return (int64_t)(b->sx - a->sx) * (c->sy - a->sy) - (int64_t)(c->sx - a->sx) * (b->sy - a->sy);
+}
+
+// Is a, b, c, d without dents and turned one way? `area`: twice its area
+INLINE int whole(const sv_t* a, const sv_t* b, const sv_t* c, const sv_t* d, int64_t* area) {
+    const int64_t A = cross(a, b, c), B = cross(a, c, d), C = cross(a, b, d), D = A + B - C;
+    *area           = A + B;
+    return (A < 0 && B < 0 && C < 0 && D < 0) || (A > 0 && B > 0 && C > 0 && D > 0);
+}
+
+// A triangle (d: NULL) or a quad without dents; `area`: twice its area
+INLINE void setup(core_t* k, const sv_t* a, const sv_t* b, const sv_t* c, const sv_t* d, int64_t area, const how_t* h, const int actor) {
+    int x_lo = min3(a->sx, b->sx, c->sx), x_hi = max3(a->sx, b->sx, c->sx), y_lo = min3(a->sy, b->sy, c->sy), y_hi = max3(a->sy, b->sy, c->sy);
+    if (d != NULL) {
+        x_lo = d->sx < x_lo ? d->sx : x_lo, x_hi = d->sx > x_hi ? d->sx : x_hi;
+        y_lo = d->sy < y_lo ? d->sy : y_lo, y_hi = d->sy > y_hi ? d->sy : y_hi;
+    }
     int tx0, tx1, ty0, ty1;
-    if (!reach(min3(a->sx, b->sx, c->sx), max3(a->sx, b->sx, c->sx), min3(a->sy, b->sy, c->sy), max3(a->sy, b->sy, c->sy), &tx0, &tx1, &ty0, &ty1))
-        return;
+    if (!reach(x_lo, x_hi, y_lo, y_hi, &tx0, &tx1, &ty0, &ty1)) return;
     if (S.core[0].ntris + S.core[1].ntris >= MAX_TRIS - 4) return;
     const int refs = (tx1 - tx0 + 1) * (ty1 - ty0 + 1);
     if (k->nrefs + refs > MAX_REFS) return;
 
-    // from top to bottom; each swap turns it round
-    const sv_t* t;
-    if (b->sy < a->sy) t = a, a = b, b = t, area = -area;
-    if (c->sy < b->sy) t = b, b = c, c = t, area = -area;
-    if (b->sy < a->sy) t = a, a = b, b = t, area = -area;
+    tri_t*            o    = &S.tris[tri_slot(k, k->ntris)];
+    const sv_t* const v[4] = {a, b, c, d};
+    corners(v, d != NULL ? 4 : 3, area > 0, o->x, o->y);
+    int flags = d != NULL ? F_QUAD : 0;
 
-    tri_t* o = &S.tris[tri_slot(k, k->ntris)];
-    o->x[0] = a->sx, o->x[1] = b->sx, o->x[2] = c->sx;
-    o->y[0] = a->sy, o->y[1] = b->sy, o->y[2] = c->sy;
-    int flags = area > 0 ? F_RIGHT : 0;
-
-    const float x0 = a->sx * (1 / 16.0f), y0 = a->sy * (1 / 16.0f);
-    const float x1 = b->sx * (1 / 16.0f) - x0, y1 = b->sy * (1 / 16.0f) - y0;
-    const float x2 = c->sx * (1 / 16.0f) - x0, y2 = c->sy * (1 / 16.0f) - y0;
+    // Two lines over it: two edges of a triangle, the diagonals of a quad.
+    // What goes over it goes evenly along them, from its middle (mx, my).
+    float mx, my, x1, y1, x2, y2;
+    if (d != NULL) {
+        mx = (float)(a->sx + b->sx + c->sx + d->sx) * (1 / 64.0f), my = (float)(a->sy + b->sy + c->sy + d->sy) * (1 / 64.0f);
+        x1 = (float)(c->sx - a->sx) * (1 / 16.0f), y1 = (float)(c->sy - a->sy) * (1 / 16.0f);
+        x2 = (float)(d->sx - b->sx) * (1 / 16.0f), y2 = (float)(d->sy - b->sy) * (1 / 16.0f);
+    } else {
+        mx = (float)a->sx * (1 / 16.0f), my = (float)a->sy * (1 / 16.0f);
+        x1 = (float)(b->sx - a->sx) * (1 / 16.0f), y1 = (float)(b->sy - a->sy) * (1 / 16.0f);
+        x2 = (float)(c->sx - a->sx) * (1 / 16.0f), y2 = (float)(c->sy - a->sy) * (1 / 16.0f);
+    }
     const float inv = 1.0f / (x1 * y2 - x2 * y1);
     const float gx1 = y2 * inv, gx2 = -y1 * inv, gy1 = -x2 * inv, gy2 = x1 * inv;
-    const float ox = (float)(a->sx >> 4) + 0.5f - x0, oy = (float)(a->sy >> 4) + 0.5f - y0;
-#define PLANE(T, to, A, B, C, K)                             \
-    {                                                        \
-        const float at = (A) * (K), d1 = (B) * (K) - at, d2 = (C) * (K) - at; \
-        const float gx = d1 * gx1 + d2 * gx2, gy = d1 * gy1 + d2 * gy2;       \
-        to##x = (T)gx, to##y = (T)gy;                        \
-        to    = (T)(at + gx * ox + gy * oy);                 \
+    const float ox = (float)(o->x[0] >> 4) + 0.5f - mx, oy = (float)(o->y[0] >> 4) + 0.5f - my;
+#define LINES(F, K)                                                    \
+    float at, d1, d2;                                                  \
+    if (d != NULL) {                                                   \
+        const float fa = F(a), fb = F(b), fc = F(c), fd = F(d);        \
+        at = (fa + fb + fc + fd) * 0.25f * (K), d1 = (fc - fa) * (K), d2 = (fd - fb) * (K); \
+    } else {                                                           \
+        const float fa = F(a);                                         \
+        at = fa * (K), d1 = (F(b) - fa) * (K), d2 = (F(c) - fa) * (K); \
+    }                                                                  \
+    const float gx = d1 * gx1 + d2 * gx2, gy = d1 * gy1 + d2 * gy2;
+#define PLANE(T, to, F, K)                                             \
+    {                                                                  \
+        LINES(F, K)                                                    \
+        to##x = (T)gx, to##y = (T)gy;                                  \
+        to    = (T)(at + gx * ox + gy * oy);                           \
     }
-    PLANE(int32_t, o->z, a->iw, b->iw, c->iw, DEPTH)
+#define F_IW(p) p->iw
+#define F_U(p)  p->u
+#define F_V(p)  p->v
+#define F_UW(p) p->u* p->iw
+#define F_VW(p) p->v* p->iw
+#define F_LN(p) (float)p->ln
+#define F_LF(p) (float)p->lf
+    PLANE(int32_t, o->z, F_IW, DEPTH)
 
     // The level whose texels are about as large as a pixel
+    float u, ux, uy, w, wx, wy;
+    PLANE(float, u, F_U, 1.0f)
+    PLANE(float, w, F_V, 1.0f)
     const tex_t* tex = &S.tex[h->tex];
-    const float  bu = b->u - a->u, cu = c->u - a->u, bv = b->v - a->v, cv = c->v - a->v;
-    const float  most = maxf(maxf(fabsf(bu * gx1 + cu * gx2), fabsf(bu * gy1 + cu * gy2)), maxf(fabsf(bv * gx1 + cv * gx2), fabsf(bv * gy1 + cv * gy2)));
+    const float  most = maxf(maxf(fabsf(ux), fabsf(uy)), maxf(fabsf(wx), fabsf(wy)));
     union {
         float    f;
         uint32_t i;
@@ -399,29 +453,45 @@ INLINE void setup(core_t* k, const sv_t* a, const sv_t* b, const sv_t* c, const 
     if (!actor && kind != K_WATER) {
         // Straight lines are off by about a quarter of the way over the
         // triangle times how much nearer its near end is
-        const float lo = minf(a->iw, minf(b->iw, c->iw)), hi = maxf(a->iw, maxf(b->iw, c->iw));
-        if (maxf(maxf(fabsf(bu), fabsf(cu)), maxf(fabsf(bv), fabsf(cv))) * (hi - lo) > 2.5f * lo * (float)(1 << L)) flags |= F_PERSP;
+        float lo = minf(a->iw, minf(b->iw, c->iw)), hi = maxf(a->iw, maxf(b->iw, c->iw));
+        if (d != NULL) lo = minf(lo, d->iw), hi = maxf(hi, d->iw);
+        const float du = maxf(fabsf(b->u - a->u), fabsf(c->u - a->u)), dv = maxf(fabsf(b->v - a->v), fabsf(c->v - a->v));
+        if (maxf(du, dv) * (hi - lo) > 2.5f * lo * (float)(1 << L)) flags |= F_PERSP;
     }
     if (flags & F_PERSP) {
-        PLANE(float, o->f.u, a->u * a->iw, b->u * b->iw, c->u * c->iw, 1.0f)
-        PLANE(float, o->f.v, a->v * a->iw, b->v * b->iw, c->v * c->iw, 1.0f)
+        PLANE(float, o->f.u, F_UW, 1.0f)
+        PLANE(float, o->f.v, F_VW, 1.0f)
     } else {
-        const float one = 65536.0f / (float)(1 << L);
-        PLANE(int32_t, o->i.u, a->u, b->u, c->u, one)
-        PLANE(int32_t, o->i.v, a->v, b->v, c->v, one)
+        static const float one[STAGE_LEVELS] = {65536.0f, 32768.0f, 16384.0f, 8192.0f, 4096.0f, 2048.0f};
+        const float        q = one[L];
+        if (actor) {
+            o->a.u = (int32_t)(u * q), o->a.ux = fit16(ux * q * (1 / 256.0f)), o->a.uy = fit16(uy * q * (1 / 256.0f));
+            o->a.v = (int32_t)(w * q), o->a.vx = fit16(wx * q * (1 / 256.0f)), o->a.vy = fit16(wy * q * (1 / 256.0f));
+        } else {
+            o->i.u = (int32_t)(u * q), o->i.ux = (int32_t)(ux * q), o->i.uy = (int32_t)(uy * q);
+            o->i.v = (int32_t)(w * q), o->i.vx = (int32_t)(wx * q), o->i.vy = (int32_t)(wy * q);
+        }
     }
     if (actor) {
-        const float n1 = b->ln - a->ln, n2 = c->ln - a->ln, f1 = b->lf - a->lf, f2 = c->lf - a->lf;
-        const float nx = n1 * gx1 + n2 * gx2, ny = n1 * gy1 + n2 * gy2, fx = f1 * gx1 + f2 * gx2, fy = f1 * gy1 + f2 * gy2;
-        if ((area < 0 ? -area : area) > 24 * 512 && maxf(maxf(fabsf(nx), fabsf(ny)), maxf(fabsf(fx), fabsf(fy))) < 2000.0f) {
-            o->l[0] = a->ln, o->l[1] = (int16_t)nx, o->l[2] = (int16_t)ny;
-            o->l[3] = a->lf, o->l[4] = (int16_t)fx, o->l[5] = (int16_t)fy;
-        } else {  // under 24 pixels, or a sliver
-            kind    = K_SMALL;
-            o->l[0] = (int16_t)((a->ln + b->ln + c->ln) * 85 >> 14), o->l[3] = (int16_t)((a->lf + b->lf + c->lf) * 85 >> 14);
+        if ((area < 0 ? -area : area) > 24 * 512) {
+            float n, nx, ny, f, fx, fy;
+            PLANE(float, n, F_LN, 1.0f)
+            PLANE(float, f, F_LF, 1.0f)
+            if (maxf(maxf(fabsf(nx), fabsf(ny)), maxf(fabsf(fx), fabsf(fy))) < 2000.0f) {
+                // the sum stays in its field also where the plane goes a bit further than the corners
+                o->a.l[0] = (int16_t)n, o->a.l[1] = (int16_t)nx, o->a.l[2] = (int16_t)ny;
+                o->a.l[3] = (int16_t)f, o->a.l[4] = (int16_t)fx, o->a.l[5] = (int16_t)fy;
+            } else {
+                kind = K_SMALL;
+            }
+        } else {
+            kind = K_SMALL;
+        }
+        if (kind == K_SMALL) {  // under 24 pixels, or a sliver: one light
+            o->a.l[0] = (int16_t)((a->ln + b->ln + c->ln) * 85 >> 14), o->a.l[3] = (int16_t)((a->lf + b->lf + c->lf) * 85 >> 14);
         }
     } else {
-        o->k.ka = h->ka, o->k.kb = h->kb, o->k.rho = h->rho;
+        o->ka = h->ka, o->kb = h->kb, o->rho = h->rho;
     }
     o->kind = (uint8_t)kind, o->tex = (uint8_t)h->tex, o->level = (uint8_t)L, o->flags = (uint8_t)flags;
 
@@ -432,18 +502,34 @@ INLINE void setup(core_t* k, const sv_t* a, const sv_t* b, const sv_t* c, const 
         for (int tx = tx0; tx <= tx1; tx++) k->count[(ty * TILES_X + tx) * CLASSES + cls]++;
 }
 
-static HOT void setup_actor(core_t* k, const sv_t* vs, const uint16_t* ix, int n) {
-    const how_t how = {.kind = K_ACTOR, .tex = ACTOR_TEX, .cull = 1};
-    for (; n > 0; n--, ix += 3) {
+INLINE int in_front(const sv_t* a) {
+    return a->iw != 0;
+}
+static HOT void setup_actor(core_t* k, const sv_t* vs, const stage_mesh_t* m) {
+    const how_t     how = {.kind = K_ACTOR, .tex = ACTOR_TEX, .cull = 1};
+    const uint16_t* ix  = m->quads;
+    int64_t         area;
+    for (int n = m->nq; n > 0; n--, ix += 4) {
+        const sv_t *a = &vs[ix[0]], *b = &vs[ix[1]], *c = &vs[ix[2]], *d = &vs[ix[3]];
+        if (!in_front(a) || !in_front(b) || !in_front(c) || !in_front(d)) continue;
+        if (whole(a, b, c, d, &area)) {
+            if (area < 0) setup(k, a, b, c, d, area, &how, 1);
+        } else {
+            if ((area = cross(a, b, c)) < 0) setup(k, a, b, c, NULL, area, &how, 1);
+            if ((area = cross(a, c, d)) < 0) setup(k, a, c, d, NULL, area, &how, 1);
+        }
+    }
+    for (int n = m->nt; n > 0; n--, ix += 3) {
         const sv_t *a = &vs[ix[0]], *b = &vs[ix[1]], *c = &vs[ix[2]];
-        // most that are not drawn look away: those go first
-        if ((b->sx - a->sx) * (c->sy - a->sy) - (c->sx - a->sx) * (b->sy - a->sy) >= 0 && a->iw < 3.0f) continue;
-        if (a->iw == 0 || b->iw == 0 || c->iw == 0) continue;
-        setup(k, a, b, c, &how, 1);
+        if ((area = cross(a, b, c)) < 0 && in_front(a) && in_front(b) && in_front(c)) setup(k, a, b, c, NULL, area, &how, 1);
     }
 }
-static HOT void setup_set(core_t* k, const sv_t* a, const sv_t* b, const sv_t* c, const how_t* h) {
-    setup(k, a, b, c, h, 0);
+static HOT void setup_set(core_t* k, const sv_t* a, const sv_t* b, const sv_t* c, const sv_t* d, int64_t area, const how_t* h) {
+    setup(k, a, b, c, d, area, h, 0);
+}
+static void set_tri(core_t* k, const sv_t* a, const sv_t* b, const sv_t* c, const how_t* h) {
+    const int64_t area = cross(a, b, c);
+    if (area < 0 || (area > 0 && !h->cull)) setup_set(k, a, b, c, NULL, area, h);
 }
 
 // Which triangles touch which tile, in the order they came
@@ -458,6 +544,59 @@ static HOT void sort_tiles(core_t* k) {
             for (int tx = r & 15; tx <= (int)((r >> 4) & 15); tx++)
                 k->refs[at[(ty * TILES_X + tx) * CLASSES + (r >> 16)]++] = (uint16_t)tri_slot(k, i);
     }
+}
+
+// Two triangles after each other in `tris` that make a flat quad become one,
+// in place: first the quads, 4 numbers each, then the triangles that are
+// left. `place` is each vertex' x, y, z, u, v. `bend` and `slip`: how far (m)
+// the fourth corner may be out of the plane of the others, and how far its u
+// and v (texels) from where they would go evenly.
+int stage_pair(uint16_t* tris, int nt, const float (*place)[5], float bend, float slip) {
+    uint16_t* rest = malloc((size_t)nt * 6 + 6);
+    if (rest == NULL) return 0;
+    int nq = 0, left = 0;
+    for (int i = 0; i < nt; i++) {
+        uint16_t t[3], n[3] = {0}, q[4];
+        memcpy(t, tris + i * 3, 6);
+        int ok = 0;
+        if (i + 1 < nt) memcpy(n, tris + i * 3 + 3, 6), ok = 1;
+        int found = 0;
+        for (int a = 0; ok && a < 3 && !found; a++)
+            for (int b = 0; b < 3 && !found; b++)
+                if (t[a] == n[(b + 1) % 3] && t[(a + 1) % 3] == n[b]) {
+                    q[0] = t[a], q[1] = n[(b + 2) % 3], q[2] = t[(a + 1) % 3], q[3] = t[(a + 2) % 3];
+                    found = 1;
+                }
+        if (found) {
+            const float *A = place[q[0]], *B = place[q[1]], *Q = place[q[2]], *D = place[q[3]];
+            float        e1[3], e2[3], e[3], g11 = 0, g12 = 0, g22 = 0, h1 = 0, h2 = 0;
+            for (int j = 0; j < 3; j++) {
+                e1[j] = Q[j] - A[j], e2[j] = D[j] - A[j], e[j] = B[j] - A[j];
+                g11 += e1[j] * e1[j], g12 += e1[j] * e2[j], g22 += e2[j] * e2[j], h1 += e[j] * e1[j], h2 += e[j] * e2[j];
+            }
+            const float det = g11 * g22 - g12 * g12;
+            found           = det > 1e-14f;
+            if (found) {
+                const float m = (h1 * g22 - h2 * g12) / det, n2 = (h2 * g11 - h1 * g12) / det;
+                float       off = 0;
+                for (int j = 0; j < 3; j++) {
+                    const float r = e[j] - m * e1[j] - n2 * e2[j];
+                    off += r * r;
+                }
+                found = off <= bend * bend && n2 < 0;
+                for (int j = 3; j < 5; j++) found &= fabsf(B[j] - A[j] - m * (Q[j] - A[j]) - n2 * (D[j] - A[j])) <= slip;
+            }
+        }
+        if (found) {
+            memcpy(tris + nq++ * 4, q, 8);  // behind where we read
+            i++;
+        } else {
+            memcpy(rest + left++ * 3, t, 6);
+        }
+    }
+    memcpy(tris + nq * 4, rest, (size_t)left * 6);
+    free(rest);
+    return nq;
 }
 
 // ------------------------------------------------------------- the vertices
@@ -523,23 +662,37 @@ static HOT void shadow_vertices(const float (*m)[3][4], const stage_mesh_t* mesh
     }
 }
 
-static HOT void shadow_triangles(core_t* k, const sv_t* vs, const uint16_t* ix, int n) {
-    for (; n > 0 && k->nshades < MAX_SHADE; n--, ix += 3) {
-        const sv_t *a = &vs[ix[0]], *b = &vs[ix[1]], *c = &vs[ix[2]], *t;
-        if (a->iw == 0 || b->iw == 0 || c->iw == 0) continue;
-        int64_t area = (int64_t)(b->sx - a->sx) * (c->sy - a->sy) - (int64_t)(c->sx - a->sx) * (b->sy - a->sy);
-        if (area >= 0) continue;  // the side away from the light covers the same ground
-        int tx0, tx1, ty0, ty1;
-        if (!reach(min3(a->sx, b->sx, c->sx), max3(a->sx, b->sx, c->sx), min3(a->sy, b->sy, c->sy), max3(a->sy, b->sy, c->sy), &tx0, &tx1, &ty0, &ty1))
-            continue;
-        if (b->sy < a->sy) t = a, a = b, b = t, area = -area;
-        if (c->sy < b->sy) t = b, b = c, c = t, area = -area;
-        if (b->sy < a->sy) t = a, a = b, b = t, area = -area;
-        shade_t* s = &k->shades[k->nshades++];
-        s->x[0] = a->sx, s->x[1] = b->sx, s->x[2] = c->sx;
-        s->y[0] = a->sy, s->y[1] = b->sy, s->y[2] = c->sy;
-        s->tx0 = (uint8_t)tx0, s->tx1 = (uint8_t)tx1, s->ty0 = (uint8_t)ty0, s->ty1 = (uint8_t)ty1;
-        s->flags = area > 0 ? F_RIGHT : 0;
+INLINE void shade(core_t* k, const sv_t* a, const sv_t* b, const sv_t* c, const sv_t* d) {
+    int x_lo = min3(a->sx, b->sx, c->sx), x_hi = max3(a->sx, b->sx, c->sx), y_lo = min3(a->sy, b->sy, c->sy), y_hi = max3(a->sy, b->sy, c->sy);
+    if (d != NULL) {
+        x_lo = d->sx < x_lo ? d->sx : x_lo, x_hi = d->sx > x_hi ? d->sx : x_hi;
+        y_lo = d->sy < y_lo ? d->sy : y_lo, y_hi = d->sy > y_hi ? d->sy : y_hi;
+    }
+    int tx0, tx1, ty0, ty1;
+    if (k->nshades >= MAX_SHADE || !reach(x_lo, x_hi, y_lo, y_hi, &tx0, &tx1, &ty0, &ty1)) return;
+    shade_t*          s    = &k->shades[k->nshades++];
+    const sv_t* const v[4] = {a, b, c, d};
+    corners(v, d != NULL ? 4 : 3, 0, s->x, s->y);
+    s->tx0 = (uint8_t)tx0, s->tx1 = (uint8_t)tx1, s->ty0 = (uint8_t)ty0, s->ty1 = (uint8_t)ty1;
+    s->flags = d != NULL ? F_QUAD : 0;
+}
+// The side away from the light covers the same ground: left out
+static HOT void shadow_triangles(core_t* k, const sv_t* vs, const stage_mesh_t* m) {
+    const uint16_t* ix = m->quads;
+    int64_t         area;
+    for (int n = m->nq; n > 0; n--, ix += 4) {
+        const sv_t *a = &vs[ix[0]], *b = &vs[ix[1]], *c = &vs[ix[2]], *d = &vs[ix[3]];
+        if (!in_front(a) || !in_front(b) || !in_front(c) || !in_front(d)) continue;
+        if (whole(a, b, c, d, &area)) {
+            if (area < 0) shade(k, a, b, c, d);
+        } else {
+            if (cross(a, b, c) < 0) shade(k, a, b, c, NULL);
+            if (cross(a, c, d) < 0) shade(k, a, c, d, NULL);
+        }
+    }
+    for (int n = m->nt; n > 0; n--, ix += 3) {
+        const sv_t *a = &vs[ix[0]], *b = &vs[ix[1]], *c = &vs[ix[2]];
+        if (cross(a, b, c) < 0 && in_front(a) && in_front(b) && in_front(c)) shade(k, a, b, c, NULL);
     }
 }
 
@@ -600,7 +753,7 @@ static void actor_item(core_t* k, const stage_actor_t* a) {
     if (dark) {
         const stage_mesh_t* m = &a->mesh[STAGE_LODS - 1];
         shadow_vertices((const float(*)[3][4])sh, m, k->verts);
-        shadow_triangles(k, k->verts, m->tris, m->nt);
+        shadow_triangles(k, k->verts, m);
         k->st.verts += m->nv;
         meter_lap(M_SHADOWS);
     }
@@ -609,7 +762,7 @@ static void actor_item(core_t* k, const stage_actor_t* a) {
     const stage_mesh_t* m  = &a->mesh[px > 150 ? 0 : px > 70 ? 1 : 2];
     actor_vertices(bones, m, k->verts, L->ambient * 4096.0f + 64);
     meter_lap(M_VERTS);
-    setup_actor(k, k->verts, m->tris, m->nt);
+    setup_actor(k, k->verts, m);
     k->st.verts += m->nv;
     meter_lap(M_TRIS);
 }
@@ -659,7 +812,7 @@ static void cut(core_t* k, const stage_chunk_t* c, const uint16_t* ix, const flo
             n++;
         }
     }
-    for (int i = 2; i < n; i++) setup_set(k, &o[0], &o[i - 1], &o[i], h);
+    for (int i = 2; i < n; i++) set_tri(k, &o[0], &o[i - 1], &o[i], h);
 }
 
 static HOT void chunk_item(core_t* k, const stage_chunk_t* c) {
@@ -672,11 +825,26 @@ static HOT void chunk_item(core_t* k, const stage_chunk_t* c) {
     const int   ka  = (int)(set->sky[0] * 16 + 0.5f);
     const how_t how = {.kind = kinds[c->mode], .tex = (int)(c->tex - set->tex), .cull = !c->two_sided, .ka = (uint16_t)(ka > 16 ? 16 : ka),
                        .rho = c->density / (S.f->cam.focal * HALF_W)};
-    const uint16_t* ix = c->tris;
+    const uint16_t* ix = c->quads;
+    for (int i = c->nq; i > 0; i--, ix += 4) {
+        const sv_t *v0 = &k->verts[ix[0]], *v1 = &k->verts[ix[1]], *v2 = &k->verts[ix[2]], *v3 = &k->verts[ix[3]];
+        const int   in = (v0->iw > 0) + (v1->iw > 0) + (v2->iw > 0) + (v3->iw > 0);
+        int64_t     area;
+        if (in == 4 && whole(v0, v1, v2, v3, &area)) {
+            if (area < 0 || !how.cull) setup_set(k, v0, v1, v2, v3, area, &how);
+        } else if (in > 0) {
+            const uint16_t t[2][3] = {{ix[0], ix[1], ix[2]}, {ix[0], ix[2], ix[3]}};
+            for (int j = 0; j < 2; j++) {
+                const sv_t *a = &k->verts[t[j][0]], *b = &k->verts[t[j][1]], *e = &k->verts[t[j][2]];
+                if (a->iw > 0 && b->iw > 0 && e->iw > 0) set_tri(k, a, b, e, &how);
+                else cut(k, c, t[j], at, &how);
+            }
+        }
+    }
     for (int i = c->nt; i > 0; i--, ix += 3) {
         const sv_t *v0 = &k->verts[ix[0]], *v1 = &k->verts[ix[1]], *v2 = &k->verts[ix[2]];
         const int   in = (v0->iw > 0) + (v1->iw > 0) + (v2->iw > 0);
-        if (in == 3) setup_set(k, v0, v1, v2, &how);
+        if (in == 3) set_tri(k, v0, v1, v2, &how);
         else if (in > 0) cut(k, c, ix, at, &how);
     }
     k->st.verts += c->nv;
@@ -709,8 +877,13 @@ static HOT void card_item(core_t* k, int first, int last) {
         const float a = (q->k[0] + 2 * q->k[1] + q->k[2]) * 4 * set->ka[0], b = (q->k[3] + 2 * q->k[4] + q->k[5]) * 4 * set->kb[0];
         const int   kb = (int)minf(b + 0.5f, 20), ka = (int)minf(a + 0.5f, 30 - kb);
         how.ka = (uint16_t)ka, how.kb = (uint16_t)kb;
-        setup_set(k, &v[0], &v[1], &v[2], &how);
-        setup_set(k, &v[0], &v[2], &v[3], &how);
+        int64_t area;
+        if (whole(&v[0], &v[1], &v[2], &v[3], &area)) {
+            setup_set(k, &v[0], &v[1], &v[2], &v[3], area, &how);
+        } else {
+            set_tri(k, &v[0], &v[1], &v[2], &how);
+            set_tri(k, &v[0], &v[2], &v[3], &how);
+        }
     }
     meter_lap(M_CARDS);
 }
@@ -787,29 +960,43 @@ INLINE edge_t edge(const int16_t* x, const int16_t* y, int a, int b, int row) {
 }
 
 // Runs the code given for each row with pixels: y, and xs to xe (that one not)
-#define ROWS(T, ...)                                                                                            \
-    int y = (T->y[0] + 7) >> 4, end = (T->y[2] + 7) >> 4;                                                       \
-    if (y < ty0) y = ty0;                                                                                       \
-    if (end > ty0 + TILE_H) end = ty0 + TILE_H;                                                                 \
-    if (end > DEMO_H) end = DEMO_H;                                                                             \
-    if (y >= end) return;                                                                                       \
-    const int mid = (T->y[1] + 7) >> 4, x_end = tx0 + TILE_W < DEMO_W ? tx0 + TILE_W : DEMO_W;                  \
-    const int right = T->flags & F_RIGHT;                                                                       \
-    edge_t    lng = edge(T->x, T->y, 0, 2, y), l, r;                                                            \
-    while (y < end) {                                                                                           \
-        const int    upper = y < mid, stop = upper && mid < end ? mid : end;                                    \
-        const edge_t sht   = upper ? edge(T->x, T->y, 0, 1, y) : edge(T->x, T->y, 1, 2, y);                     \
-        l = right ? lng : sht, r = right ? sht : lng;                                                           \
-        do {                                                                                                    \
-            int xs = l.x >> 16, xe = r.x >> 16;                                                                 \
-            l.x += l.dx, r.x += r.dx;                                                                           \
-            if (xs < tx0) xs = tx0;                                                                             \
-            if (xe > x_end) xe = x_end;                                                                         \
-            if (xs < xe) {                                                                                      \
-                __VA_ARGS__                                                                                     \
-            }                                                                                                   \
-        } while (++y < stop);                                                                                   \
-        lng = right ? l : r;                                                                                    \
+#define ROWS(T, ...)                                                                                          \
+    const int corners_ = T->flags & F_QUAD ? 4 : 3;                                                           \
+    int       y = (T->y[0] + 7) >> 4, end = T->y[1] > T->y[2] ? T->y[1] : T->y[2];                            \
+    if (corners_ == 4 && T->y[3] > end) end = T->y[3];                                                        \
+    end = (end + 7) >> 4;                                                                                     \
+    if (y < ty0) y = ty0;                                                                                     \
+    if (end > ty0 + TILE_H) end = ty0 + TILE_H;                                                               \
+    if (end > DEMO_H) end = DEMO_H;                                                                           \
+    const int x_end = tx0 + TILE_W < DEMO_W ? tx0 + TILE_W : DEMO_W;                                          \
+    edge_t    l = {0, 0}, r = {0, 0};                                                                         \
+    int       il = 0, ir = 0, l_end = y, r_end = y;                              \
+    while (y < end) {                                                                                         \
+        if (l_end <= y) {                                                                                     \
+            int from;                                                                                         \
+            do {                                                                                              \
+                from = il, il = il == 0 ? corners_ - 1 : il - 1, l_end = (T->y[il] + 7) >> 4;                 \
+            } while (l_end <= y);                                                                             \
+            l = edge(T->x, T->y, from, il, y);                                                                \
+        }                                                                                                     \
+        if (r_end <= y) {                                                                                     \
+            int from;                                                                                         \
+            do {                                                                                              \
+                from = ir, ir = ir == corners_ - 1 ? 0 : ir + 1, r_end = (T->y[ir] + 7) >> 4;                 \
+            } while (r_end <= y);                                                                             \
+            r = edge(T->x, T->y, from, ir, y);                                                                \
+        }                                                                                                     \
+        int stop = l_end < r_end ? l_end : r_end;                                                             \
+        if (stop > end) stop = end;                                                                           \
+        do {                                                                                                  \
+            int xs = l.x >> 16, xe = r.x >> 16;                                                               \
+            l.x += l.dx, r.x += r.dx;                                                                         \
+            if (xs < tx0) xs = tx0;                                                                           \
+            if (xe > x_end) xe = x_end;                                                                       \
+            if (xs < xe) {                                                                                    \
+                __VA_ARGS__                                                                                   \
+            }                                                                                                 \
+        } while (++y < stop);                                                                                 \
     }
 
 static HOT void draw_shade(core_t* k, const shade_t* t, int tx0, int ty0) {
@@ -921,9 +1108,9 @@ INLINE void fill(core_t* k, const tri_t* t, int tx0, int ty0, const int kind, co
     int          drawn = 0;
     const int    ax = t->x[0] >> 4, ay = t->y[0] >> 4;
     const int32_t z0 = t->z, dz = t->zx, zy = t->zy;
-    const int32_t dn = kind == K_ACTOR ? t->l[1] : 0, df = kind == K_ACTOR ? t->l[4] : 0;
-    const int32_t ny = kind == K_ACTOR ? t->l[2] : 0, fy = kind == K_ACTOR ? t->l[5] : 0;
-    const int32_t n0 = kind == K_ACTOR || kind == K_SMALL ? t->l[0] : t->k.ka, f0 = kind == K_ACTOR || kind == K_SMALL ? t->l[3] : t->k.kb;
+    const int32_t dn = kind == K_ACTOR ? t->a.l[1] : 0, df = kind == K_ACTOR ? t->a.l[4] : 0;
+    const int32_t ny = kind == K_ACTOR ? t->a.l[2] : 0, fy = kind == K_ACTOR ? t->a.l[5] : 0;
+    const int32_t n0 = kind == K_ACTOR || kind == K_SMALL ? t->a.l[0] : t->ka, f0 = kind == K_ACTOR || kind == K_SMALL ? t->a.l[3] : t->kb;
     level_t       lev = level_of(tex, t->level);
     if (kind == K_WATER) k->water = 1;
     // a tile's row y is at (y - ty0) * TILE_W
@@ -931,7 +1118,9 @@ INLINE void fill(core_t* k, const tri_t* t, int tx0, int ty0, const int kind, co
     uint16_t* const ct = k->colour - ty0 * TILE_W - tx0;
     uint8_t* const  mt = k->mask - ty0 * TILE_W - tx0;
     if (!persp) {
-        const int32_t u0 = t->i.u, ux = t->i.ux, uy = t->i.uy, v0 = t->i.v, vx = t->i.vx, vy = t->i.vy;
+        const int     act = kind == K_ACTOR || kind == K_SMALL;
+        const int32_t u0 = act ? t->a.u : t->i.u, ux = act ? t->a.ux * 256 : t->i.ux, uy = act ? t->a.uy * 256 : t->i.uy;
+        const int32_t v0 = act ? t->a.v : t->i.v, vx = act ? t->a.vx * 256 : t->i.vx, vy = act ? t->a.vy * 256 : t->i.vy;
         ROWS(t, {
             const int     dx = xs - ax, dy = y - ay, at = y * TILE_W + xs;
             const int32_t z = z0 + dz * dx + zy * dy;
@@ -945,7 +1134,7 @@ INLINE void fill(core_t* k, const tri_t* t, int tx0, int ty0, const int kind, co
             }
         })
     } else {
-        const float ux = t->f.ux, vx = t->f.vx, wx = dz * (1 / DEPTH), rho = t->k.rho * 1.15f;
+        const float ux = t->f.ux, vx = t->f.vx, wx = dz * (1 / DEPTH), rho = t->rho * 1.15f;
         ROWS(t, {
             const int   dx = xs - ax, dy = y - ay;
             int32_t     z = z0 + dz * dx + zy * dy;
