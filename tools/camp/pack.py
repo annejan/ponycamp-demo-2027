@@ -11,7 +11,8 @@ Layout (little endian, everything 64-byte aligned):
     per texture: u32 w, h, levels, bits, offset[6]
     per chunk:   u32 vertices' offset, triangles' offset, nv, nt, texture,
                  mode, two_sided; f32 density, sphere[4]
-    cards (16 f32 each: render_card_t), bulbs (4 f32), lanterns (3 f32)
+    cards (16 f32 each: render_card_t), bulbs (4 f32), lanterns (3 f32),
+    41 x 41 f32: the ground's height, each half metre from -10, -10
 dark.bin, dawn.bin: "PCA1", u32 textures, cards; the textures as above (w 0:
 take set.bin's; offset 0: no such level); per card its 6 f32 of light
 """
@@ -318,6 +319,8 @@ def tuft_light(x, y, P, night, e_night):
 
 cards = []
 for x, y, zz, s, kind in G["tufts"]:
+    if (kind >= 6 and x < 0.4 and -7.0 < y < -3.4) or np.hypot(x + 2.5, y + 4.6) < 0.8 or np.hypot(x - 0.3, y + 3.9) < 0.5 or np.hypot(x + 1.2, y + 2.2) < 1.0:
+        continue  # not in the way of the pony and the camera
     kind = int(kind)
     u0, v0 = kind % 4 * 128 + 1, kind // 4 * 128 + 1
     ww = s * (0.75 if kind >= 6 else 1.25)
@@ -332,7 +335,7 @@ def tex_head(w_, h_, l, bits, off, base):
 
 head = struct.pack("<4s5I", b"PCS1", len(textures), len(chunks), len(cards), len(G["bulbs"]), len(G["lanterns"]))
 body = bytearray()
-n_head = len(head) + len(textures) * 40 + len(chunks) * 48 + len(cards) * 64 + len(G["bulbs"]) * 16 + len(G["lanterns"]) * 12
+n_head = len(head) + len(textures) * 40 + len(chunks) * 48 + len(cards) * 64 + len(G["bulbs"]) * 16 + len(G["lanterns"]) * 12 + 41 * 41 * 4
 base = (n_head + 63) // 64 * 64
 for w_, h_, l, bits, off in textures:
     body += tex_head(w_, h_, l, bits, off, base)
@@ -344,6 +347,7 @@ for x, y, zz, kind in G["bulbs"]:
     body += struct.pack("<4f", x, zz, y, kind)
 for x, y, zz in G["lanterns"]:
     body += struct.pack("<3f", x, zz, y)
+body += G["grid"].astype("<f4").tobytes()
 out = head + bytes(body)
 assert len(out) == n_head
 out += bytes(base - n_head) + bytes(blob)

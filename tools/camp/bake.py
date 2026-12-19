@@ -273,10 +273,11 @@ def part_geo():
         tufts.append((x, y, H(x, y) - 0.03, s, r.choice((6, 7)) if reed else r.randrange(6)))
     b = [(*p, c) for p, c in scene.bulbs()]
     lan = [(x, y, H(x, y) + 1.09) for x, y, z in scene.LANTERNS]
+    grid = np.array([[H(-10 + i * 0.5, -10 + j * 0.5) for i in range(41)] for j in range(41)], np.float32)
     print("GEO", len(tri), "triangles")
     np.savez(os.path.join(out, "geo.npz"), co=co, tri=tri, tufts=np.array(tufts, np.float32), bulbs=np.array(b, np.float32),
              lanterns=np.array(lan, np.float32), inner=np.array(INNER), outer=np.array(OUTER), eye=np.array(EYE),
-             lat=np.array(LAT), pond=np.array(scene.POND), water=scene.WATER_Z, moon=np.array(scene.MOON_DIR))
+             grid=grid, lat=np.array(LAT), pond=np.array(scene.POND), water=scene.WATER_Z, moon=np.array(scene.MOON_DIR))
 
 
 os.makedirs(out, exist_ok=True)

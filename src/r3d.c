@@ -153,6 +153,8 @@ static struct {
     volatile int             next_tile;
     const render_set_t*      set;
     const render_glow_t*     glow;
+    float                    pond_iw;   // the depth of the pond's middle
+    int                      water_y1;  // water can be no lower than this row; 0: none
     // the work of the first phase: objects, then the set's chunks, then its
     // cards in groups; both cores take from it, near first
     int                      nitems;
@@ -773,6 +775,7 @@ static HOT void setup_baked(core_t* k, const vert_t* p0, const vert_t* p1, const
         t->ax[i]       = (d1 * dy2 - d2 * dy1) * iv;
         t->ay[i]       = (d2 * dx1 - d1 * dx2) * iv;
     }
+    if (mode == RENDER_WATER && by1 > k->water_y1) k->water_y1 = by1 < DEMO_H ? (int)by1 + 1 : DEMO_H;
     t->mode = (uint8_t)(1 + mode);
     t->bt   = tex;
     t->rho  = density / (R.focal * HALF_W);
@@ -1113,6 +1116,8 @@ static HOT void draw_cutout(core_t* k, const tri_t* t, int x, int y) { fill_bake
 static HOT void draw_skytri(core_t* k, const tri_t* t, int x, int y) { fill_baked(k, t, x, y, RENDER_SKY); }
 static HOT void draw_water(core_t* k, const tri_t* t, int x, int y) { fill_baked(k, t, x, y, RENDER_WATER); }
 
+static uint8_t near_mask[(DEMO_W / 2) * (DEMO_H / 2)];
+
 // The water, when the picture is done: each column mirrors what stands above
 // its far shore, moved by ripples, darker, with a little of the water's own blue
 static HOT void reflect(void) {
@@ -1136,6 +1141,7 @@ static HOT void reflect(void) {
     }
     const float t = R.set->water_t;
     static uint16_t line[DEMO_W];
+    uint32_t        last = 0x0882;  // the night sky, where nothing is known
     for (int y = y0; y <= y1; y++) {
         uint16_t*   out  = R.fb + y * DEMO_W;
         const float near = (float)(y - y0 + 4) / (float)(DEMO_H - y0 + 4);  // 0 far, 1 at our feet
@@ -1155,7 +1161,8 @@ static HOT void reflect(void) {
             if (sx < 0) sx = 0;
             if (sx >= DEMO_W) sx = DEMO_W - 1;
             uint32_t c = R.fb[sy * DEMO_W + sx];
-            if (c == WATER_KEY) c = 0;
+            if (c == WATER_KEY || near_mask[(sy >> 1) * (DEMO_W / 2) + (sx >> 1)]) c = last;
+            last = c;
             const int k = 225 - (int)(70.0f * near);  // looking down into it, it mirrors less
             out[x] = (uint16_t)(((c >> 11) * k >> 8) << 11 | ((((c >> 5) & 63) * k >> 8) + 1) << 5 | (((c & 31) * k >> 8) + 1));
         }
@@ -1290,6 +1297,13 @@ static HOT void draw_tiles(core_t* k) {
             }
         }
         const uint64_t t2 = now();
+        if (R.set != NULL && ty0 < R.water_y1) {  // for reflect(): what stands before the water
+            for (int y = 0; y < th; y += 2) {
+                uint8_t*     o = near_mask + ((ty0 + y) >> 1) * (DEMO_W / 2) + (tx0 >> 1);
+                const float* z = k->tile_depth + y * TILE_W;
+                for (int x = 0; x < tw; x += 2) *o++ = z[x] > R.pond_iw;
+            }
+        }
         if (R.glow != NULL) draw_glow(k, tx0, ty0, tw, th);
         draw_particles(k, tx0, ty0, tw, th);
         const uint64_t t3 = now();
@@ -1416,6 +1430,15 @@ void render_frame(uint16_t* out, const render_obj_t* objs, int count, const rend
         phase_setup_1();
     }
     project_particles();
+    R.water_y1 = 0;
+    if (R.set != NULL) {
+        float c[3];
+        to_camera(R.set->pond, c);
+        R.pond_iw = c[2] > NEAR_Z ? 1.0f / c[2] : 0.4f;
+        for (int c = 0; c < CORES; c++)
+            if (R.core[c].water_y1 > R.water_y1) R.water_y1 = R.core[c].water_y1;
+        for (int c = 0; c < CORES; c++) R.core[c].water_y0 = DEMO_H, R.core[c].water_y1 = -1;
+    }
     R.next_tile = 0;
     t0          = now();
     if (R.worker_start) {

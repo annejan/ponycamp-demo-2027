@@ -15,7 +15,7 @@ ponycamp: $(SRCS) $(wildcard ../src/*.h)
 	$(CC) $(CFLAGS) -o $@ $(filter-out ../src/r3d.c,$(SRCS)) r3d.o $(LDLIBS)
 
 # the story (src/camp.c)
-STORY := story.c ../src/r3d.c ../src/scene.c ../src/proc.c ../src/text.c ../src/overlay.c ../src/music.c ../src/camp.c ../src/crew.c
+STORY := story.c ../src/r3d.c ../src/scene.c ../src/proc.c ../src/text.c ../src/overlay.c ../src/music.c ../src/camp.c ../src/crew.c ../src/moves.c
 story: $(STORY) $(wildcard ../src/*.h)
 	$(CC) $(CFLAGS) -c -O3 -ffast-math -fno-finite-math-only -o r3d_story.o ../src/r3d.c
 	$(CC) $(CFLAGS) -o $@ $(filter-out ../src/r3d.c,$(STORY)) r3d_story.o $(LDLIBS)

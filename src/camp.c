@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "crew.h"
+#include "moves.h"
 #include "overlay.h"
 #include "render.h"
 
@@ -47,6 +48,7 @@ static struct {
         const float* k;  // 6 for each card
     } mood[3];
     float own_k[MAX_CARD][6];
+    float ground[41][41];
     int   now;
 } C;
 static ov_image_t* logo;
@@ -71,7 +73,7 @@ static int load_textures(render_tex_t* out, int n, const uint8_t* b, const uint8
         if (t->levels > RENDER_LEVELS) return fail("too many levels");
         for (int l = 0; l < t->levels; l++) {
             const uint32_t at = u32(p + 16 + l * 4);
-            if (at + (size_t)(t->w >> l) * (t->h >> l) * bytes > size) return fail("a texture is cut off");
+            if (at != 0 && at + (size_t)(t->w >> l) * (t->h >> l) * bytes > size) return fail("a texture is cut off");
             t->level[l] = at ? b + at : NULL;
             if (!at) t->first = (uint8_t)(l + 1);
         }
@@ -88,7 +90,7 @@ static int load_set(const uint8_t* b, size_t size) {
         (unsigned)C.nlantern > MAX_LANTERN)
         return fail("too many parts");
     const uint8_t* p = b + 24;
-    if (24 + (size_t)C.ntex * 40 + (size_t)C.nchunk * 48 + (size_t)C.ncard * 64 + (size_t)C.nbulb * 16 + (size_t)C.nlantern * 12 > size)
+    if (24 + (size_t)C.ntex * 40 + (size_t)C.nchunk * 48 + (size_t)C.ncard * 64 + (size_t)C.nbulb * 16 + (size_t)C.nlantern * 12 + sizeof(C.ground) > size)
         return fail("cut off");
     if (load_textures(C.tex, C.ntex, b, p, size) != 0) return -1;
     p += C.ntex * 40;
@@ -104,7 +106,8 @@ static int load_set(const uint8_t* b, size_t size) {
     }
     memcpy(C.card, p, (size_t)C.ncard * 64), p += C.ncard * 64;
     memcpy(C.bulb, p, (size_t)C.nbulb * 16), p += C.nbulb * 16;
-    memcpy(C.lantern, p, (size_t)C.nlantern * 12);
+    memcpy(C.lantern, p, (size_t)C.nlantern * 12), p += C.nlantern * 12;
+    memcpy(C.ground, p, sizeof(C.ground));
     for (int i = 0; i < C.ncard; i++) memcpy(C.own_k[i], C.card[i].k, sizeof(C.own_k[i]));
     memcpy(C.mood[0].tex, C.tex, sizeof(C.tex));
     C.mood[0].k     = &C.own_k[0][0];
@@ -160,6 +163,14 @@ static float frand(uint32_t i, uint32_t salt) {
 static uint16_t rgbf(float r, float g, float b) {
     r = clampf(r, 0, 1), g = clampf(g, 0, 1), b = clampf(b, 0, 1);
     return (uint16_t)((uint16_t)(r * 31 + 0.5f) << 11 | (uint16_t)(g * 63 + 0.5f) << 5 | (uint16_t)(b * 31 + 0.5f));
+}
+
+// The ground's height at x, z
+static float ground(float x, float z) {
+    const float a = clampf((x + 10) * 2, 0, 39.99f), b = clampf((z + 10) * 2, 0, 39.99f);
+    const int   i = (int)a, j = (int)b;
+    const float u = a - i, v = b - j;
+    return mixf(mixf(C.ground[j][i], C.ground[j][i + 1], u), mixf(C.ground[j + 1][i], C.ground[j + 1][i + 1], u), v);
 }
 
 // ---------------------------------------------------------------- the fire
@@ -228,135 +239,461 @@ static render_particle_t* part(float x, float y, float z, float size, uint16_t c
     return p;
 }
 
-static void sparks_and_smoke(float t, float heat) {
-    for (int i = 0; i < 54; i++) {  // embers, carried off by the wind
-        const float life = 2.2f + 2.2f * frand(i, 11);
-        const float age  = fmodf(t + frand(i, 12) * life, life) / life;
-        const float h    = age * (3.2f + frand(i, 14) * 2.4f);
-        part((frand(i, 13) - 0.5f) * 0.4f + (0.25f * sinf(t * 1.9f + i * 1.3f) + 0.5f) * age * age * 1.6f, 0.4f + h,
-             (frand(i, 15) - 0.5f) * 0.4f + 0.35f * cosf(t * 1.4f + i) * age, 0.013f, rgbf(1.0f, 0.55f - 0.35f * age, 0.12f),
-             (1.0f - age) * heat * (0.65f + 0.35f * sinf(t * 17 + i * 5)));
-    }
-    for (int i = 0; i < 13; i++) {  // smoke: the fire lights it from below, the moon higher up
-        const float life = 5.5f;
-        const float age  = fmodf(t + i * life / 13, life) / life;
-        const float low  = expf(-age * 5.5f);
-        part(0.15f * sinf(i * 2.4f) + age * age * 1.9f + 0.18f * sinf(t * 0.7f + i), 0.9f + age * 5.2f, 0.12f * cosf(i * 1.7f) + age * 0.6f,
-             0.30f + 1.15f * age, rgbf(0.30f * low + 0.16f, 0.13f * low + 0.19f, 0.04f * low + 0.27f),
-             smooth(0, 0.12f, age) * (1.0f - age) * 0.34f);
+// How much of everything there is now; worked out once a frame by state()
+static struct {
+    float t, b;         // seconds, beats
+    float fire;         // the flames, 0 to 1 and a bit
+    float glow;         // what is left when they are gone: embers
+    float lamps;        // bulbs and lanterns
+    float lamps_at;     // when they came on, for the run along the wire
+    float flies;        // fireflies
+    float fade;         // the whole picture
+    float eye[3];       // where the camera is
+    int   mood;         // 0 the lamps, 1 the moon alone, 2 the dawn
+} N;
+
+static void sparks_and_smoke(float t) {
+    const float k = N.fire;
+    if (k > 0.05f)
+        for (int i = 0; i < 54; i++) {  // embers, carried off by the wind
+            const float life = 2.2f + 2.2f * frand(i, 11);
+            const float age  = fmodf(t + frand(i, 12) * life, life) / life;
+            const float h    = age * (3.2f + frand(i, 14) * 2.4f);
+            part((frand(i, 13) - 0.5f) * 0.4f + (0.25f * sinf(t * 1.9f + i * 1.3f) + 0.5f) * age * age * 1.6f, 0.4f + h,
+                 (frand(i, 15) - 0.5f) * 0.4f + 0.35f * cosf(t * 1.4f + i) * age, 0.013f, rgbf(1.0f, 0.55f - 0.35f * age, 0.12f),
+                 (1.0f - age) * k * (0.65f + 0.35f * sinf(t * 17 + i * 5)) * N.fade);
+        }
+    const float smoke = clampf(k + N.glow * 0.6f, 0, 1) * N.fade;
+    if (smoke > 0.05f)
+        for (int i = 0; i < 13; i++) {  // smoke: the fire lights it from below, the moon higher up
+            const float life = 5.5f;
+            const float age  = fmodf(t + i * life / 13, life) / life;
+            const float low  = expf(-age * 5.5f) * clampf(k, 0.15f, 1);
+            part(0.15f * sinf(i * 2.4f) + age * age * 1.9f + 0.18f * sinf(t * 0.7f + i), 0.9f + age * 5.2f, 0.12f * cosf(i * 1.7f) + age * 0.6f,
+                 0.30f + 1.15f * age, rgbf(0.30f * low + 0.16f, 0.13f * low + 0.19f, 0.04f * low + 0.27f),
+                 smooth(0, 0.12f, age) * (1.0f - age) * 0.34f * smoke);
+        }
+    if (N.glow > 0.02f) {  // the embers in the ashes
+        const float g = N.glow * N.fade * (0.8f + 0.2f * sinf(t * 2.2f));
+        part(0, 0.22f, 0, 0.55f, rgbf(1.0f, 0.30f, 0.05f), 0.7f * g);
+        for (int i = 0; i < 14; i++)
+            part((frand(i, 41) - 0.5f) * 0.55f, 0.10f + 0.2f * frand(i, 42), (frand(i, 43) - 0.5f) * 0.55f, 0.035f, rgbf(1.0f, 0.45f, 0.1f),
+                 g * (0.5f + 0.5f * sinf(t * (1 + 2 * frand(i, 44)) + i)));
     }
 }
 
 static const float bulb_c[5][3] = {{1.0f, 0.62f, 0.25f}, {1.0f, 0.22f, 0.30f}, {0.30f, 1.0f, 0.42f}, {0.30f, 0.58f, 1.0f}, {1.0f, 0.86f, 0.35f}};
 
 static void lights(float t, float kick, int beat) {
+    if (N.lamps <= 0) return;
     for (int i = 0; i < C.nbulb; i++) {
-        const float* b = C.bulb[i];
-        const float* c = bulb_c[(int)b[3] % 5];
-        const float  k = ((i + beat) % 5 == 0 ? 0.65f + 0.35f * kick : 0.62f) + 0.05f * sinf(t * 2 + i);
-        part(b[0], b[1], b[2], 0.030f, rgbf(1, 0.95f, 0.85f), 1.0f);
-        part(b[0], b[1], b[2], 0.15f, rgbf(c[0], c[1], c[2]), k);
+        const float* b  = C.bulb[i];
+        const float* c  = bulb_c[(int)b[3] % 5];
+        const float  on = smooth(0, 0.12f, t - N.lamps_at - i * 0.022f) * N.lamps * N.fade;  // they come on one by one
+        const float  k  = ((i + beat) % 5 == 0 ? 0.65f + 0.35f * kick : 0.62f) + 0.05f * sinf(t * 2 + i);
+        part(b[0], b[1], b[2], 0.030f, rgbf(1, 0.95f, 0.85f), on);
+        part(b[0], b[1], b[2], 0.15f, rgbf(c[0], c[1], c[2]), k * on);
     }
     for (int i = 0; i < C.nlantern; i++) {
         const float* l = C.lantern[i];
-        const float  f = 0.92f + 0.08f * sinf(t * 9 + i * 2);
+        const float  f = (0.92f + 0.08f * sinf(t * 9 + i * 2)) * N.lamps * N.fade;
         part(l[0], l[1], l[2], 0.06f, rgbf(1, 0.92f, 0.7f), f);
         part(l[0], l[1], l[2], 0.42f, rgbf(1, 0.60f, 0.22f), 0.42f * f);
     }
 }
 
-// ---------------------------------------------------------------- the camera
-
-typedef struct {
-    float t, pos[3], at[3];
-} camkey_t;
-// x right, y up, z north; a pair of equal times is a cut
-static const camkey_t keys[] = {
-    // over the pond, just above the water
-    {0.0f, {2.6f, 0.42f, -7.9f}, {0.4f, 1.15f, 0.5f}},
-    {7.0f, {1.5f, 0.50f, -6.6f}, {0.0f, 1.15f, 0.5f}},
-    {14.0f, {0.2f, 1.05f, -4.6f}, {0.0f, 1.0f, 0.5f}},
-    // round the fire, close to those who dance
-    {14.0f, {-3.3f, 1.15f, -2.2f}, {0.4f, 1.0f, 0.5f}},
-    {20.0f, {-2.6f, 1.0f, -3.2f}, {0.4f, 1.0f, 0.6f}},
-    {26.0f, {-0.2f, 1.0f, -3.9f}, {0.3f, 1.1f, 0.8f}},
-    // from the bar, the tents behind
-    {26.0f, {3.1f, 1.7f, -2.3f}, {-1.6f, 1.0f, 1.2f}},
-    {32.0f, {3.4f, 2.3f, -3.3f}, {-1.2f, 1.1f, 1.2f}},
-    // up and back: the whole camp, and the fireworks
-    {32.0f, {1.2f, 0.75f, -6.9f}, {0.2f, 2.2f, 2.0f}},
-    {39.0f, {1.0f, 1.7f, -7.4f}, {0.1f, 2.7f, 2.0f}},
-    {45.0f, {0.8f, 3.2f, -8.2f}, {0.0f, 2.2f, 2.0f}},
-};
-#define KEYS ((int)(sizeof(keys) / sizeof(keys[0])))
-
-static float catmull(float a, float b, float c, float d, float u) {
-    return 0.5f * (2 * b + (c - a) * u + (2 * a - 5 * b + 4 * c - d) * u * u + (3 * b - a - 3 * c + d) * u * u * u);
-}
-
-static void camera(float t, float pos[3], float at[3]) {
-    int k = 0;
-    while (k < KEYS - 2 && t >= keys[k + 1].t) k++;
-    if (keys[k + 1].t == keys[k].t) k++;
-    const float u = clampf((t - keys[k].t) / (keys[k + 1].t - keys[k].t), 0, 1);
-    // no look across a cut
-    const int a = k > 0 && keys[k - 1].t < keys[k].t ? k - 1 : k, d = k + 2 < KEYS && keys[k + 2].t > keys[k + 1].t ? k + 2 : k + 1;
-    for (int i = 0; i < 3; i++) {
-        pos[i] = catmull(keys[a].pos[i], keys[k].pos[i], keys[k + 1].pos[i], keys[d].pos[i], u);
-        at[i]  = catmull(keys[a].at[i], keys[k].at[i], keys[k + 1].at[i], keys[d].at[i], u);
+// Fireflies: over the pond and round the pony, and at the end over everybody
+static void fireflies(float t, float x, float z, float wide, float high) {
+    for (int i = 0; i < 70; i++) {
+        const float k = N.flies * 70 - i;
+        if (k <= 0) break;
+        const float a = frand(i, 51) * 6.28f, r = wide * sqrtf(frand(i, 52));
+        const float w = 0.35f + 0.4f * frand(i, 53);
+        const float px = x + r * cosf(a) + 0.5f * sinf(t * w + i) + 0.2f * sinf(t * w * 2.7f + i * 3);
+        const float pz = z + r * sinf(a) + 0.5f * cosf(t * w * 0.9f + i * 2);
+        const float py = ground(px, pz) + 0.25f + high * frand(i, 54) + 0.2f * sinf(t * w * 1.7f + i * 5);
+        const float ex = px - N.eye[0], ey = py - N.eye[1], ez = pz - N.eye[2];
+        if (ex * ex + ey * ey + ez * ez < 1.2f) continue;  // not on the lens
+        const float g  = clampf(sinf(t * (0.8f + frand(i, 55)) + i * 1.9f) * 1.6f, 0, 1) * clampf(k, 0, 1) * N.fade;
+        part(px, py, pz, 0.016f, rgbf(1.0f, 1.0f, 0.6f), g);
+        part(px, py, pz, 0.085f, rgbf(0.65f, 1.0f, 0.15f), 0.6f * g);
     }
 }
 
-// ---------------------------------------------------------------- the frame
+// ---------------------------------------------------------------- the story
+
+#include "story_song.h"  // when the song does what: T_..., and its words
+
+// Where they stand when they dance: round the fire, the side to the pond open
+static const struct {
+    float deg, r;  // from the north, clockwise
+    int   style;
+    float from[2];  // and where each comes from at the start
+} place[PEOPLE] = {
+    {-118, 1.95f, 0, {-5.0f, -0.4f}},  // Ann, who lights the fire
+    {-78, 2.00f, 1, {-5.2f, 0.8f}},    {-42, 1.95f, 3, {-3.0f, 3.2f}}, {-14, 1.90f, 2, {-1.8f, 4.0f}},
+    {18, 1.95f, 4, {1.6f, 4.4f}},      {50, 2.00f, 0, {3.0f, 3.6f}},  {86, 1.95f, 1, {3.6f, 2.2f}},
+    {122, 1.95f, 2, {4.2f, 0.2f}},
+};
+#define PONY_A -2.95f, -5.0f   // alone, on the bank
+#define PONY_B -3.35f, -3.15f  // behind the lantern, looking
+#define PONY_C -1.45f, -2.55f  // where she stamps
+#define PONY_D -0.55f, -1.80f  // in the circle
+
+static float turn(float from, float to, float k) {
+    float d = fmodf(to - from + 3 * PI, 2 * PI);
+    if (d < 0) d += 2 * PI;
+    return from + (d - PI) * k;
+}
+
+// Walks from a to b between t0 and t1; returns how fast, 0 to 1
+static float walk(float t, float t0, float t1, const float a[2], const float b[2], float pos[2], float* yaw, float* steps) {
+    const float u = clampf((t - t0) / (t1 - t0), 0, 1), k = smooth(0, 1, u);
+    const float dx = b[0] - a[0], dz = b[1] - a[1], len = sqrtf(dx * dx + dz * dz);
+    pos[0] = a[0] + dx * k, pos[1] = a[1] + dz * k;
+    if (u > 0 && u < 1) *yaw = atan2f(dx, dz);
+    *steps = len * k / 0.55f;
+    return u > 0 && u < 1 ? clampf(6 * u * (1 - u), 0, 1) : 0;
+}
+
+static void people(float t, float b) {
+    for (int i = 0; i < PEOPLE; i++) {
+        const float a = place[i].deg * PI / 180, s = i * 0.125f + 0.06f;
+        const float to[2] = {place[i].r * sinf(a), place[i].r * cosf(a)};
+        float       pos[2], yaw = a + PI, steps;
+        pose_t      p, q;
+        if (t >= T_DAWN) {                        // asleep where they fell
+            static const float bed[PEOPLE][3] = {{-1.9f, -0.2f, 0.5f}, {2.1f, 0.5f, -1.8f}, {-1.6f, 1.4f, 2.4f}, {-2.15f, -1.75f, 1}, {0.9f, 1.9f, 0.4f},
+                                                 {2.1f, -1.65f, 1},    {1.8f, 1.5f, 1.2f},  {-0.4f, 2.2f, 3.0f}};
+            if (i == 3 || i == 5) {
+                move_sit(&p, t * 0.4f, s);  // against a log, the chin on the chest
+                p.lift[1] -= 0.42f, p.j[P_HEAD].a[0] = 0.75f, p.j[P_HEAD].a[1] = 0.2f, p.j[P_TORSO].a[0] = -0.1f;
+                crew_add(i, bed[i][0], ground(bed[i][0], bed[i][1]), bed[i][1], i == 3 ? 0.9f : -0.9f, &p);
+            } else {
+                move_sleep(&p, t, s);
+                crew_add(i, bed[i][0], ground(bed[i][0], bed[i][1]), bed[i][1], bed[i][2], &p);
+            }
+            continue;
+        }
+        const float arrive = i == 0 ? T_SPARK - 8 : T_GATHER + (i * 5 % 8) * 0.55f;
+        if (t < arrive) continue;  // in the tent still
+        const float moving = walk(t, arrive, arrive + 4.5f + 2 * s, place[i].from, to, pos, &yaw, &steps);
+        if (moving > 0) {
+            move_walk(&p, steps);
+            move_stand(&q, t, s);
+            pose_mix(&p, &q, &p, moving);
+        } else if (i == 0 && t < T_FIRE) {
+            pos[0] = 0.85f * sinf(a), pos[1] = 0.85f * cosf(a);
+            walk(t, arrive, arrive + 5, place[i].from, pos, pos, &yaw, &steps);
+            yaw = a + PI;
+            move_crouch(&p, t);
+        } else if (t < T_FIRE) {
+            move_stand(&p, t, s);
+        } else if (t < T_FIRE + 1.2f) {  // the flames leap up, so do they
+            move_startle(&p, t, s);
+            move_dance(&q, 2, b, s);
+            pose_mix(&p, &p, &q, smooth(T_FIRE + 0.5f, T_FIRE + 1.2f, t));
+        } else if (t < T_CUT || (t >= T_BACK && t < T_OUTRO)) {
+            // each changes steps now and then; the second time round they all know the same one
+            const int again = t >= T_BACK, part_ = (int)(b / 16);
+            const int style = again && part_ % 2 == 0 ? 0 : (place[i].style + part_ + i * (part_ & 1)) % 5;
+            move_dance(&p, style, again ? b : b + (i % 3 == 2 ? 1 : 0), s);
+        } else if (t < T_STOMP) {
+            move_startle(&p, t - T_CUT, s);
+        } else if (t < T_BACK) {  // one after the other they hear her, turn round and join
+            const float join = T_STOMP + 5 + i * 0.9f;
+            move_stand(&q, t, s);
+            move_stomp(&p, t < T_HUSH ? b : 200.5f, s, 1);
+            pose_mix(&p, &q, &p, smooth(join, join + 0.8f, t));
+            yaw = turn(yaw, atan2f(-1.45f - to[0], -2.55f - to[1]), smooth(join - 2, join - 1.2f, t));
+        } else {  // the last song: swaying, then sitting
+            move_dance(&p, 4, b * 0.5f, s);
+            move_stand(&q, t, s);
+            pose_mix(&p, &p, &q, 0.45f);
+        }
+        crew_add(i, pos[0], ground(pos[0], pos[1]), pos[1], yaw, &p);
+    }
+}
+
+static void pony(float t, float b) {
+    static const float A[2] = {PONY_A}, B[2] = {PONY_B}, Cc[2] = {PONY_C}, D[2] = {PONY_D};
+    float  pos[2], yaw, steps, v;
+    pose_t p;
+    if (t >= T_DAWN) {  // asleep with the others
+        move_horse_sleep(&p, t);
+        crew_add(PONY, -0.75f, ground(-0.75f, -1.7f), -1.7f, 0.9f, &p);
+        return;
+    }
+    if (t < T_CUT) {  // two shy walks, each ends in a stop and a look
+        const float half[2] = {(A[0] + B[0]) / 2, (A[1] + B[1]) / 2};
+        yaw = 0.50f;
+        if (t < T_CREEP + 3.4f) {
+            v = walk(t, T_CREEP + 0.2f, T_CREEP + 2.4f, A, half, pos, &yaw, &steps);
+        } else {
+            v = walk(t, T_CREEP + 3.4f, T_CREEP + 5.6f, half, B, pos, &yaw, &steps);
+            if (v == 0) yaw = turn(0.1f, atan2f(-B[0], -B[1]), smooth(T_CREEP + 5.4f, T_CREEP + 6.2f, t));
+        }
+        // her head: down at the grass, up when something glows
+        const float graze = smooth(T_VERSE + 2, T_VERSE + 3.5f, t) * (1 - smooth(T_SPARK - 1.2f, T_SPARK - 0.6f, t));
+        const float shy   = smooth(T_CREEP + 2.3f, T_CREEP + 2.6f, t) * (1 - smooth(T_CREEP + 3.1f, T_CREEP + 3.4f, t));
+        move_horse(&p, t, 0.2f, 0.35f * sinf(t * 0.5f) * (1 - graze) - 0.8f * shy, 0.85f * graze + 0.25f * shy);
+        move_horse_walk(&p, steps, v);
+        if (t > T_CREEP + 6.2f) p.j[H_NECK].a[0] += 0.08f * sinf(PI * b);  // she cannot help nodding along
+    } else if (t < T_STOMP) {  // in the dark: up with the head, and then she walks to the middle
+        yaw = atan2f(-B[0], -B[1]);
+        v   = walk(t, T_STOMP - 3.2f, T_STOMP - 0.4f, B, Cc, pos, &yaw, &steps);
+        if (v == 0 && t > T_STOMP - 1) yaw = atan2f(-Cc[0], -Cc[1]);
+        move_horse(&p, t, 0.2f, 0.7f * sinf(t * 1.7f) * (1 - v), -0.05f);
+        move_horse_walk(&p, steps, v);
+    } else if (t < T_BACK) {  // one hoof on the ground: on each beat
+        const float f = b - floorf(b);
+        pos[0] = Cc[0], pos[1] = Cc[1], yaw = atan2f(-Cc[0], -Cc[1]);
+        move_horse(&p, t, 0.2f, 0, 0);
+        move_horse_stamp(&p, t < T_HUSH ? powf(sinf(PI * clampf(f * 1.15f - 0.15f, 0, 1)), 0.7f) : smooth(T_HUSH, T_HUSH + 0.3f, t));
+    } else {
+        v = walk(t, T_BACK, T_BACK + 2, Cc, D, pos, &yaw, &steps);
+        if (v == 0) yaw = 0.3f + 0.25f * sinf(b * PI / 8);
+        move_horse(&p, t, 0.2f, 0, 0);
+        move_horse_walk(&p, steps, v);
+        if (v == 0 && t < T_OUTRO) move_horse_dance(&p, b);
+        // up on her hind legs at the high points
+        for (int i = 0; i < 3; i++) {
+            const float u = (t - T_REAR[i]) / 1.6f;
+            if (u > 0 && u < 1) move_horse_rear(&p, sinf(PI * u));
+        }
+    }
+    crew_add(PONY, pos[0], ground(pos[0], pos[1]), pos[1], yaw, &p);
+}
+
+#define GOAT_X 4.35f
+#define GOAT_Z -3.25f
+static void others(float t, float b) {
+    pose_t     p;
+    const int  party = (t >= T_FIRE && t < T_CUT) || (t >= T_BACK && t < T_OUTRO);
+    // the two who know how this goes: behind the fence, later among the people
+    for (int i = 0; i < 2; i++) {
+        float x = i ? 7.1f : 6.1f, z = i ? -2.0f : -2.55f, yaw = atan2f(-x, -z);
+        if (t >= T_BACK) x = i ? 3.35f : 2.65f, z = i ? -1.75f : -2.55f, yaw = atan2f(-x, -z);
+        if (t >= T_DAWN) {
+            move_horse(&p, t * 0.6f, i * 0.5f + 0.1f, 0.2f, 1);  // breakfast
+            x = i ? 3.9f : 3.0f, z = i ? -1.2f : -2.5f, yaw = i ? 2.6f : -2.2f;
+        } else {
+            move_horse(&p, t, i * 0.5f + 0.1f, 0.3f * sinf(t * 0.6f + i * 2), t < T_SPARK ? 0.9f : 0);
+            if (party) move_horse_dance(&p, b + i);
+        }
+        crew_add(i ? PATCH : BROWN, x, ground(x, z), z, yaw, &p);
+    }
+    // the goat and the cable
+    const float gy = ground(GOAT_X, GOAT_Z);
+    if (t < T_DAWN) crew_add(POWER, 4.45f, ground(4.45f, -0.75f), -0.75f, PI, NULL);
+    if (t < T_CUT) crew_add(CABLE, 4.40f, gy, -0.75f, PI, NULL);
+    else if (t < T_DAWN) crew_add(CABLE2, 4.40f, gy, -0.75f, PI, NULL);
+    const float chew = sinf(t * 11);
+    move_horse(&p, t, 0.77f, 0, t < T_CUT ? 0.33f : 0.0f);
+    float gx = GOAT_X, gz = GOAT_Z, gyaw = 0;
+    if (t < T_CUT) {
+        p.j[H_HEAD].a[2] = 0.12f * chew, p.j[H_HEAD].a[0] += 0.05f * chew;
+        const float tug = smooth(T_CUT - 1.6f, T_CUT, t);  // pulls harder and harder
+        p.lift[2] = -0.10f * tug * (0.7f + 0.3f * sinf(t * 17));
+    } else if (t < T_CUT + 0.9f) {  // zap
+        const float u = (t - T_CUT) / 0.9f;
+        p.lift[1]     = 0.55f * sinf(PI * clampf(u * 1.6f, 0, 1));
+        for (int i = H_FL; i <= H_BR; i += 2) p.j[i].a[2] = (i == H_FL || i == H_BL ? -0.6f : 0.6f) * (1 - u);
+        p.j[H_NECK].a[2] = 0.35f * sinf(t * 70) * (1 - u);
+        p.j[H_TAIL].a[0] = -0.8f * (1 - u);
+    } else if (t >= T_DAWN) {
+        gx = 0.75f, gz = -2.35f, gyaw = -2.3f;  // looking for what the people left
+        move_horse(&p, t, 0.77f, 0.2f, 0.95f);
+    } else if (t >= T_BACK) {
+        gx = 1.55f, gz = -2.05f, gyaw = atan2f(-gx, -gz);
+        if (t < T_OUTRO) move_horse_dance(&p, b + 1);
+    }
+    crew_add(GOAT, gx, ground(gx, gz), gz, gyaw, &p);
+    // the peacock on the hay: opens his fan at the drop, shuts it when the light goes
+    float fan = smooth(T_DROP, T_DROP + 0.7f, t) * (1 - smooth(T_CUT, T_CUT + 0.25f, t)) + smooth(T_BACK, T_BACK + 0.5f, t) * (1 - smooth(T_OUTRO + 2, T_OUTRO + 4, t));
+    move_peacock(&p, t, party ? b : t * 0.3f, fan);
+    crew_add(PEACOCK, 3.42f, ground(3.42f, 0.85f) + 0.83f, 0.85f, atan2f(-3.42f, -2.2f), &p);
+}
+
+// ---- the camera: a list of shots, each from one place to another
+typedef struct {
+    float t, pos0[3], at0[3], pos1[3], at1[3];
+    int   focal;  // 512: 90 degrees across; more is closer
+} shot_t;
+static const shot_t shots[] = {
+    // the moon, down to the pond and somebody alone
+    {0, {1.9f, 0.55f, -7.6f}, {3.3f, 5.6f, 3.0f}, {1.6f, 0.50f, -7.5f}, {-1.2f, 0.85f, -2.6f}, 560},
+    {T_VERSE, {0.6f, 0.42f, -7.2f}, {-2.5f, 0.85f, -4.6f}, {-0.9f, 0.47f, -6.8f}, {-2.7f, 0.80f, -4.7f}, 600},
+    {T_VERSE + 7.8f, {-1.65f, 0.95f, -3.9f}, {-2.9f, 0.75f, -4.9f}, {-1.85f, 0.85f, -3.95f}, {-2.75f, 0.80f, -4.6f}, 620},
+    // over her back: a light down there
+    {T_SPARK - 2.6f, {-3.9f, 1.45f, -7.0f}, {-0.6f, 0.75f, -0.5f}, {-3.8f, 1.40f, -6.8f}, {-0.5f, 0.75f, 0.0f}, 620},
+    {T_SPARK + 1.6f, {-1.75f, 1.0f, -3.75f}, {-2.8f, 0.95f, -4.75f}, {-1.85f, 1.0f, -3.85f}, {-2.75f, 0.98f, -4.6f}, 660},
+    {T_SPARK + 4.6f, {1.5f, 0.75f, -1.7f}, {-0.5f, 0.50f, -0.1f}, {1.2f, 0.70f, -1.5f}, {-0.4f, 0.55f, -0.1f}, 620},
+    // deFEEST is back
+    {T_GATHER - 0.2f, {2.6f, 1.2f, -3.4f}, {-1.0f, 1.0f, 2.0f}, {1.5f, 1.15f, -3.7f}, {-0.4f, 1.0f, 1.2f}, 560},
+    {T_GATHER + 5.2f, {0.55f, 0.55f, -0.75f}, {-1.2f, 1.35f, 1.4f}, {0.45f, 0.60f, -0.85f}, {0.9f, 1.40f, 1.4f}, 540},
+    {T_FIRE - 2.2f, {0.5f, 0.9f, -4.3f}, {0.0f, 0.95f, 0.0f}, {0.4f, 1.0f, -3.9f}, {0.0f, 1.15f, 0.0f}, 560},
+    // the party
+    {T_FIRE + BAR * 1.5f, {2.9f, 0.42f, -7.3f}, {0.2f, 1.2f, 0.5f}, {0.4f, 0.55f, -6.4f}, {0.0f, 1.2f, 0.5f}, 580},
+    {T_FIRE + BAR * 4, {-0.6f, 1.2f, -3.0f}, {-0.9f, 1.1f, 1.5f}, {0.9f, 1.2f, -2.9f}, {0.5f, 1.1f, 1.5f}, 560},
+    {T_FIRE + BAR * 6, {0.6f, 1.0f, -0.85f}, {1.9f, 1.15f, 1.6f}, {0.55f, 1.0f, -0.75f}, {2.4f, 1.15f, 0.1f}, 560},
+    {T_DROP, {0.2f, 0.75f, -4.4f}, {0.0f, 1.2f, 0.3f}, {-0.2f, 0.65f, -4.0f}, {0.0f, 1.25f, 0.3f}, 560},
+    {T_DROP + BAR * 1.5f, {-0.3f, 1.05f, -0.9f}, {-1.9f, 1.15f, 0.6f}, {0.1f, 1.05f, -0.95f}, {-1.0f, 1.2f, 1.9f}, 560},
+    {T_DROP + BAR * 3, {4.6f, 1.5f, -4.6f}, {6.4f, 1.0f, -2.2f}, {4.1f, 1.4f, -4.4f}, {6.3f, 1.0f, -2.2f}, 600},
+    {T_DROP + BAR * 4.5f, {3.2f, 3.6f, -4.6f}, {-0.3f, 0.8f, 0.4f}, {0.2f, 3.3f, -5.6f}, {-0.2f, 0.9f, 0.4f}, 560},
+    // closer, one step at a time
+    {T_CREEP - 0.3f, {-1.9f, 0.75f, -4.4f}, {-3.1f, 0.75f, -4.5f}, {-1.95f, 0.75f, -3.6f}, {-3.2f, 0.80f, -3.9f}, 560},
+    {T_CREEP + 2.9f, {-4.7f, 1.45f, -5.2f}, {-1.9f, 0.85f, -1.6f}, {-4.6f, 1.4f, -4.9f}, {-1.8f, 0.9f, -1.5f}, 600},
+    {T_PEA, {1.9f, 1.25f, -0.9f}, {3.6f, 1.35f, 1.0f}, {2.1f, 1.2f, -0.55f}, {3.5f, 1.45f, 1.0f}, 600},
+    {T_PEA + 2.0f, {-2.45f, 0.95f, -2.15f}, {-3.3f, 0.95f, -3.05f}, {-2.55f, 0.97f, -2.2f}, {-3.25f, 0.97f, -2.95f}, 600},
+    // the goat
+    {T_GOAT, {2.75f, 0.75f, -3.9f}, {4.4f, 0.50f, -2.5f}, {3.15f, 0.62f, -3.35f}, {4.4f, 0.48f, -2.55f}, 600},
+    {T_GOAT + 3.9f, {-0.2f, 0.9f, -3.9f}, {0.1f, 1.2f, 0.4f}, {0.2f, 0.9f, -3.7f}, {0.1f, 1.2f, 0.4f}, 560},
+    {T_GOAT + 5.7f, {3.65f, 0.42f, -2.15f}, {4.4f, 0.50f, -2.65f}, {3.75f, 0.42f, -2.2f}, {4.4f, 0.50f, -2.65f}, 620},
+    {T_CUT - 0.05f, {2.9f, 0.75f, -4.6f}, {4.3f, 0.85f, -2.9f}, {2.95f, 0.75f, -4.5f}, {4.3f, 0.75f, -2.9f}, 540},
+    {T_CUT + 1.0f, {0.3f, 1.5f, -4.9f}, {0.0f, 1.1f, 0.5f}, {0.25f, 1.5f, -4.7f}, {0.0f, 1.1f, 0.5f}, 560},
+    {T_VOICE + 0.1f, {0.5f, 1.15f, -0.9f}, {-0.6f, 1.25f, 1.9f}, {0.5f, 1.15f, -0.8f}, {0.9f, 1.25f, 1.9f}, 560},
+    {T_STOMP - 3.1f, {-0.3f, 0.55f, -4.3f}, {-2.6f, 0.85f, -2.6f}, {0.2f, 0.60f, -4.2f}, {-1.4f, 0.85f, -2.3f}, 560},
+    // one hoof on the ground
+    {T_STOMP, {-0.75f, 0.22f, -1.45f}, {-1.4f, 0.32f, -2.4f}, {-0.72f, 0.24f, -1.40f}, {-1.4f, 0.42f, -2.4f}, 560},
+    {T_STOMP + BAR * 2, {-2.4f, 1.35f, -4.3f}, {-0.5f, 0.9f, -0.3f}, {-2.1f, 1.3f, -4.2f}, {-0.4f, 0.95f, -0.2f}, 600},
+    {T_STOMP + BAR * 4, {-0.2f, 0.9f, -0.95f}, {-1.45f, 0.95f, -2.6f}, {-0.35f, 0.95f, -1.15f}, {-1.45f, 0.98f, -2.55f}, 560},
+    {T_STOMP + BAR * 6, {1.6f, 0.7f, -3.5f}, {-0.6f, 0.95f, -0.5f}, {0.9f, 0.8f, -4.0f}, {-0.4f, 1.0f, -0.3f}, 560},
+    {T_STOMP + BAR * 8, {0.3f, 0.85f, -1.0f}, {-1.6f, 1.2f, 1.2f}, {0.3f, 0.85f, -1.0f}, {1.5f, 1.2f, 1.5f}, 540},
+    {T_STOMP + BAR * 9.5f, {0.6f, 0.9f, -4.4f}, {-0.5f, 1.0f, -0.6f}, {0.3f, 0.8f, -4.1f}, {-0.5f, 1.0f, -0.6f}, 560},
+    // everything back, and more of it
+    {T_BACK, {1.4f, 0.9f, -4.6f}, {-0.1f, 1.1f, 0.2f}, {0.2f, 1.1f, -4.3f}, {-0.1f, 1.15f, 0.2f}, 540},
+    {T_BACK + BAR * 2, {0.35f, 0.95f, -3.2f}, {-0.45f, 0.95f, -1.6f}, {0.6f, 0.95f, -3.0f}, {-0.45f, 0.95f, -1.6f}, 560},
+    {T_BACK + BAR * 4, {-3.0f, 1.1f, 2.3f}, {0.3f, 1.0f, -0.6f}, {-1.5f, 1.15f, 3.0f}, {0.1f, 1.0f, -0.8f}, 560},
+    {T_BACK + BAR * 6, {1.3f, 1.0f, -0.6f}, {0.6f, 1.1f, 1.9f}, {1.0f, 1.0f, -0.9f}, {-0.9f, 1.1f, 1.7f}, 560},
+    {T_DROP2, {2.8f, 0.45f, -7.2f}, {0.0f, 1.3f, 0.5f}, {1.4f, 0.8f, -6.6f}, {0.0f, 1.3f, 0.5f}, 580},
+    {T_DROP2 + BAR * 1.8f, {2.2f, 1.2f, -0.6f}, {3.5f, 1.35f, 1.0f}, {2.0f, 1.2f, -0.4f}, {3.5f, 1.4f, 1.0f}, 600},
+    {T_DROP2 + BAR * 3, {-1.7f, 0.8f, -3.4f}, {-0.3f, 0.95f, -1.2f}, {-1.2f, 0.75f, -3.6f}, {-0.3f, 1.0f, -1.2f}, 560},
+    {T_DROP2 + BAR * 4.8f, {0.9f, 0.8f, -3.9f}, {2.2f, 0.75f, -2.0f}, {0.6f, 0.8f, -3.8f}, {1.9f, 0.8f, -2.0f}, 560},
+    {T_DROP2 + BAR * 6.2f, {-1.9f, 0.9f, -3.0f}, {-0.6f, 1.15f, 0.5f}, {1.2f, 1.0f, -3.3f}, {0.2f, 1.15f, 0.5f}, 550},
+    {T_DROP2 + BAR * 8, {0.6f, 1.1f, -3.4f}, {0.0f, 1.3f, 0.3f}, {0.9f, 3.9f, -7.4f}, {0.0f, 1.0f, 0.3f}, 560},
+    // the embers
+    {T_OUTRO, {0.7f, 0.85f, -3.7f}, {-0.3f, 0.75f, -0.8f}, {0.5f, 0.95f, -4.3f}, {-0.2f, 0.85f, -0.5f}, 560},
+    // the morning
+    {T_DAWN, {1.7f, 0.42f, -7.3f}, {-0.2f, 1.1f, 0.0f}, {1.0f, 0.60f, -6.9f}, {-0.2f, 1.1f, 0.0f}, 580},
+    {T_DAWN + 7, {0.55f, 0.75f, -3.1f}, {-0.9f, 0.35f, -1.4f}, {0.35f, 0.65f, -2.9f}, {-0.8f, 0.38f, -1.5f}, 600},
+    {T_DAWN + 13, {2.8f, 1.8f, -5.4f}, {-0.3f, 0.9f, 0.0f}, {1.8f, 3.4f, -7.6f}, {-0.1f, 1.6f, 1.0f}, 560},
+};
+#define SHOTS ((int)(sizeof(shots) / sizeof(shots[0])))
+
+static int camera(float t, float pos[3], float at[3]) {
+    int k = 0;
+    while (k < SHOTS - 1 && t >= shots[k + 1].t) k++;
+    const float end = k < SHOTS - 1 ? shots[k + 1].t : T_END;
+    float       u   = clampf((t - shots[k].t) / (end - shots[k].t), 0, 1);
+    if (end - shots[k].t > 4) u = mixf(u, smooth(0, 1, u), 0.6f);  // a long one starts and stops softly
+    for (int i = 0; i < 3; i++) {
+        pos[i] = mixf(shots[k].pos0[i], shots[k].pos1[i], u);
+        at[i]  = mixf(shots[k].at0[i], shots[k].at1[i], u);
+    }
+    return shots[k].focal;
+}
+
+static void state(float t) {
+    N.t = t;
+    // the stamping hoof keeps the same beat
+    N.b = song_beat(t);
+    // a spark, a small flame, and up
+    N.fire = 0.16f * smooth(T_SPARK, T_SPARK + 0.5f, t) + 0.26f * smooth(T_SPARK + 3, T_FIRE - 4, t) + 0.62f * smooth(T_FIRE, T_FIRE + 0.4f, t) +
+             0.35f * smooth(T_FIRE, T_FIRE + 0.1f, t) * expf(-fmaxf(0, t - T_FIRE) * 2.2f);
+    if (t >= T_CUT) N.fire = mixf(1.0f, 0.30f, smooth(T_CUT, T_CUT + 0.5f, t)) + 0.22f * smooth(T_STOMP, T_HUSH, t);
+    if (t >= T_BACK) N.fire = 1.0f + 0.45f * expf(-(t - T_BACK) * 1.8f);
+    if (t >= T_OUTRO) N.fire = mixf(1.0f, 0.12f, smooth(T_OUTRO, T_DAWN - 2, t));
+    N.glow = t < T_SPARK ? 0 : t < T_CUT ? 0.3f : 0.7f;
+    if (t >= T_DAWN) N.fire = 0, N.glow = 0.5f;
+    N.lamps    = (t >= T_FIRE && t < T_CUT) ? 1 : 0;
+    N.lamps_at = T_FIRE;
+    if (t >= T_BACK && t < T_DAWN) N.lamps = 1 - 0.5f * smooth(T_OUTRO + 1, T_DAWN, t), N.lamps_at = T_BACK;
+    if (t > T_CUT - 1.2f && t < T_CUT) N.lamps = frand((uint32_t)(t * 25), 5) < 0.35f ? 0.15f : 1;  // they flicker: the goat
+    N.mood  = t >= T_DAWN ? 2 : N.lamps > 0.3f ? 0 : 1;
+    N.flies = 0.45f * smooth(T_VERSE, T_VERSE + 6, t) * (1 - smooth(T_FIRE, T_FIRE + 3, t));
+    if (t > T_CUT && t < T_BACK) N.flies = 0.6f * smooth(T_CUT + 1, T_STOMP, t);
+    if (t >= T_DROP2 && t < T_DAWN) N.flies = smooth(T_DROP2, T_DROP2 + 8, t);
+    N.fade = smooth(0.3f, 4.0f, t) * (1 - smooth(T_DAWN - 1.5f, T_DAWN - 0.1f, t) * (t < T_DAWN)) * (1 - smooth(T_END - 3.5f, T_END - 0.3f, t));
+    if (t >= T_DAWN) N.fade *= smooth(T_DAWN, T_DAWN + 2.5f, t);
+}
+
+uint32_t camp_length_ms(void) {
+    return (uint32_t)(T_END * 1000);
+}
+int camp_dark_done(uint32_t t_ms) {
+    return t_ms > T_BACK * 1000 + 500;
+}
 
 static void nothing_behind(uint16_t* buf, int stride, int x0, int y0, int w, int h) {
     (void)x0, (void)y0;
     for (int y = 0; y < h; y++) memset(buf + y * stride, 0, (size_t)w * 2);  // the sky covers it all
 }
 
-#define CAMP_LENGTH_MS 45000
-uint32_t camp_length_ms(void) {
-    return CAMP_LENGTH_MS;
-}
-int camp_dark_done(uint32_t t_ms) {
-    return 0;
-}
-void camp_overlay(struct ov_frame_s* f, uint32_t t_ms) {
-}
 void camp_render(uint16_t* fb, uint32_t t_ms) {
-    const uint32_t song_ms = t_ms;
     static int init;
     if (!init) {
         flame_init();
         init = 1;
     }
-    const float t     = (t_ms % CAMP_LENGTH_MS) / 1000.0f;
-    const float beats = song_ms * (128.0f / 60000.0f);  // the song's 128 a minute
-    const int   beat  = (int)beats;
-    const float kick  = expf(-(beats - beat) * 4.5f);
+    const float t = t_ms / 1000.0f;
+    state(t);
+    set_mood(N.mood);
+    const int   beat = (int)floorf(N.b);
+    const float kick = expf(-(N.b - beat) * 4.5f) * ((t >= T_FIRE && t < T_CUT) || (t >= T_BACK && t < T_OUTRO));
+    // her hoof comes down
+    const float thud = t >= T_STOMP && t < T_HUSH ? expf(-(N.b - beat) * 5.0f) : 0;
 
-    float pos[3], at[3];
-    camera(t, pos, at);
+    float     pos[3], at[3];
+    const int focal = camera(t, pos, at);
+    pos[1] = fmaxf(pos[1] + ground(pos[0], pos[2]) * 0.5f, ground(pos[0], pos[2]) + 0.16f);
 #ifndef ESP_PLATFORM
     const char* look = getenv("CAMP_LOOK");  // x,y,z,x,y,z: a camera by hand
     if (look) sscanf(look, "%f,%f,%f,%f,%f,%f", &pos[0], &pos[1], &pos[2], &at[0], &at[1], &at[2]);
 #endif
-    const float  dx = at[0] - pos[0], dy = at[1] - pos[1], dz = at[2] - pos[2];
+    memcpy(N.eye, pos, sizeof(N.eye));
+    const float  dx = at[0] - pos[0], dy = at[1] - pos[1] - 0.012f * thud, dz = at[2] - pos[2];
     render_cam_t cam = {{(int32_t)lroundf(pos[0] * 512), (int32_t)lroundf(pos[1] * 512), (int32_t)lroundf(pos[2] * 512)},
                         {atan2f(dy, sqrtf(dx * dx + dz * dz)) * 512 / (2 * PI), -atan2f(dx, dz) * 512 / (2 * PI), 0},
-                        560};
+                        focal};
     render_camera(&cam);
     render_set_background(nothing_behind);
 
     // The fire breathes: slow and quick flicker, and a push on the beat
     const float heat  = 1.0f + 0.10f * kick;
-    const float flick = heat * (0.92f + 0.08f * sinf(t * 11.0f) + 0.06f * sinf(t * 6.3f + 1) + 0.05f * sinf(t * 23.0f));
+    const float flick = N.fire * heat * (0.92f + 0.08f * sinf(t * 11.0f) + 0.06f * sinf(t * 6.3f + 1) + 0.05f * sinf(t * 23.0f)) + 0.05f * N.glow;
     np                = 0;
-    flame_frame(t, heat);
     lights(t, kick, beat);
-    sparks_and_smoke(t, heat);
-    // the glow in the air round the fire
-    part(0, 0.75f, 0, 1.5f, rgbf(1.0f, 0.42f, 0.10f), 0.30f * flick);
+    sparks_and_smoke(t);
+    part(0, 0.75f, 0, 1.5f, rgbf(1.0f, 0.42f, 0.10f), 0.30f * flick * N.fade);  // the glow in the air round it
+    if (N.flies > 0) {
+        if (t < T_CUT) fireflies(t, -1.6f, -5.0f, 2.6f, 0.9f);
+        else if (t < T_BACK) fireflies(t, -1.2f, -3.2f, 2.4f, 1.1f);
+        else fireflies(t, 0, -0.8f, 4.2f, 3.2f);
+    }
+
+    crew_begin(pos);
+    people(t, N.b);
+    pony(t, N.b);
+    others(t, N.b);
+    if (t >= T_CUT && t < T_CUT + 0.8f) {  // sparks out of the cable
+        const float age = t - T_CUT;
+        for (int i = 0; i < 60; i++) {
+            const float a = frand(i, 61) * 6.28f, v = 1.0f + 2.5f * frand(i, 62), up = 2.5f * frand(i, 63);
+            part(4.40f + cosf(a) * v * age, 0.5f + up * age - 4.5f * age * age, -2.5f + sinf(a) * v * age, 0.02f, rgbf(0.8f, 0.9f, 1), 1 - age / 0.8f);
+        }
+        part(4.40f, 0.5f, -2.5f, 1.3f, rgbf(0.7f, 0.85f, 1), expf(-age * 7));
+    }
+    if (thud > 0) {  // dust from under her hoof
+        float       foot[3];
+        const float l[3] = {0, -0.24f, 0.1f}, age = N.b - beat;
+        crew_point(PONY, H_FR2, l, foot);
+        for (int i = 0; i < 16; i++) {
+            const float a = i * 0.3927f + beat;
+            part(foot[0] + cosf(a) * 0.55f * sqrtf(age), 0.04f + 0.12f * age, foot[2] + sinf(a) * 0.55f * sqrtf(age), 0.09f + 0.1f * age,
+                 rgbf(0.40f, 0.36f, 0.32f), 0.40f * (1 - age));
+        }
+    }
 
     // The grass leans with the wind
     for (int i = 0; i < C.ncard; i++) {
@@ -365,42 +702,90 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
     }
 
     render_set_t set = {
-        .chunks   = C.chunk,
-        .nchunks  = C.nchunk,
-        .card_tex = &C.tex[C.ntex - 1],
-        .cards    = C.card,
-        .ncards   = C.ncard,
+        .chunks      = C.chunk,
+        .nchunks     = C.nchunk,
+        .card_tex    = &C.tex[C.ntex - 1],
+        .cards       = C.card,
+        .ncards      = C.ncard,
         .shadow_from = {0.06f * sinf(t * 9.0f), 2.5f + 0.06f * sinf(t * 13.0f), 0.06f * cosf(t * 10.0f)},
-        .shadow   = 0.78f,
-        .water_t  = t,
+        .shadow      = 0.78f,
+        .water_t     = t,
+        .pond        = {0.7f, -0.13f, -4.6f},
     };
+    const float zap = t >= T_CUT ? expf(-(t - T_CUT) * 9) : 0;
     for (int k = 0; k < 3; k++) {
-        set.ka[k]  = 1.0f;
-        set.kb[k]  = 1.0f * flick;
-        set.sky[k] = 1.0f;
+        set.ka[k]  = N.fade * (1 + 0.8f * zap);
+        set.kb[k]  = N.fade * flick * (1 + 0.15f * thud);
+        set.sky[k] = N.fade;
     }
     render_set_set(&set);
-    const render_glow_t glow = {{0, 0.10f, 0}, {1.25f, 1.95f * heat}, FW, FH, flame_px};
-    render_set_glow(&glow);
+    render_glow_t glow = {{0, 0.10f, 0}, {1.25f * (0.35f + 0.65f * clampf(N.fire, 0, 1)), 1.95f * heat * N.fire + 0.1f}, FW, FH, flame_px};
+    if (N.fire > 0.08f) {
+        flame_frame(t, (0.75f + 0.25f * clampf(N.fire, 0, 1)) * heat * N.fade);
+        render_set_glow(&glow);
+    }
     render_set_particles(parts, np);
 
-    // What moves is lit here: the night from the moon's side, the fire
-    render_light_t light = {
-        {0.28f, 0.43f, 0.85f},
-        {0.30f, 0.36f, 0.55f},
-        {0.22f, 0.24f, 0.34f},
-        {0, 0.75f, 0},
-        {1.75f * flick, 1.02f * flick, 0.42f * flick},
-        8.5f,
-        {0, 0, 0}, 0, 0,
-    };
-    crew_begin(pos);
-    for (int i = 0; i < CREW_COUNT; i++) {
-        const float a = i * 2 * PI / 13;
-        if (i < 13) crew_add(i, 2.1f * sinf(a), 0, 2.1f * cosf(a), a + PI, NULL);
-        else crew_add(i, 3.4f, 0, -1.5f, 0, NULL);
+    // What moves is lit here: the sky, the moon or the sun, the lamps, the fire
+    static const float ambient[3][3] = {{0.30f, 0.30f, 0.36f}, {0.13f, 0.17f, 0.27f}, {0.60f, 0.50f, 0.52f}};
+    static const float sun[3][3]     = {{0.30f, 0.33f, 0.44f}, {0.50f, 0.60f, 0.82f}, {0.80f, 0.55f, 0.36f}};
+    static const float dir[3][3]     = {{0.28f, 0.43f, 0.85f}, {0.28f, 0.43f, 0.85f}, {0.83f, 0.31f, -0.46f}};
+    render_light_t     light         = {.fire_pos = {0, 0.75f, 0}, .fire_radius = 8.5f};
+    for (int k = 0; k < 3; k++) {
+        light.sun_dir[k] = dir[C.now][k];
+        light.ambient[k] = ambient[C.now][k] * N.fade * (1 + zap);
+        light.sun[k]     = sun[C.now][k] * N.fade;
     }
+    light.fire[0] = 1.75f * flick * N.fade, light.fire[1] = 1.02f * flick * N.fade, light.fire[2] = 0.42f * flick * N.fade;
     const render_obj_t* objs;
     const int           n = crew_objects(&objs);
     render_frame(fb, objs, n, &light);
+}
+
+// ---------------------------------------------------------------- the words
+
+static const ov_image_t* text(int id, const text_font_t* font, const char* s) {
+    static ov_image_t* made[WORDS + 24];
+    if (made[id] == NULL) made[id] = overlay_text_a8(font, s);
+    return made[id];
+}
+
+static void words(ov_frame_t* f, int id, const text_font_t* font, const char* s, int y, float k, uint32_t rgb) {
+    const ov_image_t* img = k > 0.01f ? text(id, font, s) : NULL;
+    if (img == NULL) return;
+    // the PPA makes a long line smaller
+    const float scale = img->w > 690 ? 690.0f / img->w : 1.0f;
+    const int   a = (int)(clampf(k, 0, 1) * 255), w = overlay_scaled(img->w, scale), h = overlay_scaled(img->h, scale), x = (OV_W - w) / 2;
+    overlay_add_a8(f, img, x + 2, y + 2, w, h, a * 3 / 4, 0x000000);
+    overlay_add_a8(f, img, x, y, w, h, a, rgb);
+}
+
+// In, stay, out
+static float shown(float t, float from, float to, float soft) {
+    return smooth(from, from + soft, t) * (1 - smooth(to - soft, to, t));
+}
+
+void camp_overlay(struct ov_frame_s* f, uint32_t t_ms) {
+    const float    t     = t_ms / 1000.0f;
+    const uint32_t cream = 0xFFF2D8, gold = 0xFFC44D;
+    int            id = WORDS;
+    if (logo != NULL) {
+        const float k = shown(t, 0.8f, T_TITLE - 0.3f, 0.7f);
+        if (k > 0.01f) overlay_add(f, logo, (OV_W - logo->w) / 2, 60, logo->w, logo->h, (int)(k * 255), false);
+    }
+    words(f, id++, &font_small_hi, "presents", 250, shown(t, 1.6f, T_TITLE - 0.3f, 0.6f), cream);
+    words(f, id++, &font_big_hi, "The Shy Pony", 60, shown(t, T_TITLE, T_VERSE - 0.2f, 0.7f), gold);
+    words(f, id++, &font_small_hi, "a PonyCamp 2027 story", 130, shown(t, T_TITLE + 0.5f, T_VERSE - 0.2f, 0.7f), cream);
+    for (int i = 0; i < WORDS; i++)
+        if (t >= song_words[i].from - 0.2f && t < song_words[i].to + 0.3f)
+            words(f, i, &font_small_hi, song_words[i].text, 418, shown(t, song_words[i].from - 0.2f, song_words[i].to + 0.3f, 0.2f), song_words[i].loud ? gold : cream);
+    // the morning: where and when, and who
+    words(f, id++, &font_big_hi, "PonyCamp 2027", 40, shown(t, T_DAWN + 2.5f, T_END - 1, 1), gold);
+    words(f, id++, &font_small_hi, "12 - 15 August  *  the pony field", 112, shown(t, T_DAWN + 3.5f, T_END - 1, 1), cream);
+    static const char* const who[] = {"See you there:", "Pokon * Remi * Teddy * Bug * Lenneke", "Anus * Geekabit * Ranzbak * Cuy * Renze", "Spider * Relocker * StickyD * Suuz * Joyce",
+                                      "Jacinta * Sabje * Cinder * Niels * Stel * Nastiya", "a deFEEST production by Kloot & Anus"};
+    const int   n    = (int)(sizeof(who) / sizeof(who[0]));
+    const float from = T_DAWN + 5, each = (T_END - 1 - from) / n;
+    for (int i = 0; i < n; i++, id++)
+        words(f, id, &font_small_hi, who[i], 418, shown(t, from + i * each, from + (i + 1) * each, 0.3f), i == n - 1 ? gold : cream);
 }

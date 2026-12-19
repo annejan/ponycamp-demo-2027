@@ -122,6 +122,7 @@ typedef struct {
     // the fire's shadows: from this point on to the ground at y = 0; 0 none, 1 all
     float                 shadow_from[3], shadow;
     float                 water_t;  // seconds, for the ripples
+    float                 pond[3];  // its middle: what is nearer than this is not mirrored
 } render_set_t;
 // For the next render_frame only
 void render_set_set(const render_set_t* set);
