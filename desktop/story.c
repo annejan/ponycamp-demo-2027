@@ -99,7 +99,7 @@ int main(int argc, char** argv) {
             if (i == CAMP_SET) return 1;
         }
     }
-    render_set_limits(7000, 2500);  // as on the badge
+    render_set_limits(4900, 1500);  // as on the badge
     render_set_clock(clock_us);
     render_set_worker(worker_start, worker_join);
 

@@ -366,13 +366,13 @@ def pack_alt(name, light, e):
     f = lambda a: fill_holes(a.astype(np.float32), al)
     texture(f(Z2[light][..., :3]), f(Z["fire"][..., :3]), levels=3, first=1, e=e)
     texture(R2["inner_" + light][..., :3], R["inner_fire"][..., :3], levels=4, first=1, e=e)
+    texture(half(R2["outer_" + light][..., :3].astype(np.float32)), half(R["outer_fire"][..., :3].astype(np.float32)), levels=4, first=1, e=e)
+    n2 = K2[light][top:]
+    texture(n2[..., :3], fire[..., :3] * 2.2, n2[..., 3], levels=3, first=1, e=e)
     if light == "dawn":
-        texture(half(R2["outer_" + light][..., :3].astype(np.float32)), half(R["outer_fire"][..., :3].astype(np.float32)), levels=4, first=1, e=e)
-        n2 = K2[light][top:]
-        texture(n2[..., :3], fire[..., :3] * 2.2, n2[..., 3], levels=3, first=1, e=e)
         texture(dawn_sky(e), levels=2, first=1)
-    else:  # the lamps do not reach the far field and the trees: set.bin's will do
-        textures += [(0, 0, 0, 0, [])] * 3
+    else:
+        textures.append((0, 0, 0, 0, []))
     textures.append((0, 0, 0, 0, []))
     n_head = 12 + len(textures) * 40 + len(cards) * 24
     base = (n_head + 63) // 64 * 64
@@ -406,4 +406,4 @@ def dawn_sky(e):
 
 
 pack_alt("dark", "moon", NIGHT * 1.15)
-pack_alt("dawn", "dawn", 1.35)
+pack_alt("dawn", "dawn", 2.5)

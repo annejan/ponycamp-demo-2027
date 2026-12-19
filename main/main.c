@@ -99,7 +99,10 @@ static void leave(void) {
     bsp_device_restart_to_launcher();
 }
 
-static uint8_t* read_blob(const char* path, size_t* size) {
+static void (*reading)(size_t n);  // is told of every megabyte
+
+// `room`: at least this much memory, for a file that comes later
+static uint8_t* read_blob_room(const char* path, size_t* size, size_t room) {
     FILE* f = fopen(path, "rb");
     if (f == NULL) {
         return NULL;
@@ -108,37 +111,72 @@ static uint8_t* read_blob(const char* path, size_t* size) {
     *size = (size_t)ftell(f);
     fseek(f, 0, SEEK_SET);
     // on a cache line: whole sectors go straight to it, and a block of texels is one line
-    uint8_t* data = heap_caps_aligned_alloc(64, *size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (data != NULL && fread(data, 1, *size, f) != *size) {
-        heap_caps_free(data);
-        data = NULL;
+    uint8_t* data = heap_caps_aligned_alloc(64, *size > room ? *size : room, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    for (size_t got = 0; data != NULL && got < *size;) {
+        const size_t want = *size - got < 1048576 ? *size - got : 1048576, n = fread(data + got, 1, want, f);
+        if (n != want) {
+            heap_caps_free(data);
+            data = NULL;
+        }
+        got += n;
+        if (data != NULL && reading != NULL) reading(n);
     }
     fclose(f);
     return data;
 }
 
+static uint8_t* read_blob(const char* path, size_t* size) {
+    return read_blob_room(path, size, 0);
+}
+
 // The story's files. The dawn comes later, into the memory of the dark.
 static uint8_t* dark_mem;
 static size_t   dark_room;
+#define DARK_ROOM 4700000  // the dawn is a bit larger
+static uint16_t* pictures[3];
+static size_t    load_done;
+static bool      loading_overlay;
+
+// The logo, and under it a line of fire that grows from left to right
+static void load_progress(size_t n) {
+    static int which;
+    load_done += n;
+    uint16_t* pic = pictures[which++ % 3];
+    memset(pic, 0, DEMO_W * DEMO_H * 2);
+    const int w = (int)((uint64_t)load_done * 240 / 25500000);
+    for (int y = 0; y < 3; y++)
+        for (int x = 0; x < 240; x++) pic[(170 + y) * DEMO_W + 80 + x] = x < w ? (x > w - 6 ? 0xFFF5 : y == 1 ? 0xFD20 : 0xCA60) : 0x1082;
+    ov_frame_t* ov = loading_overlay ? ppa_overlay_frame(pic) : NULL;
+    if (ov != NULL) {
+        ov->count = 0;
+        camp_overlay(ov, 0);
+    }
+    tpk_display_present(pic);
+    tpk_display_present_wait();
+}
+
 static bool story_load(void) {
     ESP_LOGI(TAG, "Before the story: PSRAM %u free, largest %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
-    render_set_limits(7000, 2500);
+    render_set_limits(4900, 1500);
     static const char* const names[CAMP_FILES] = {"set.bin", "dark.bin", NULL, "crew.bin", "defeest.ov"};
-    for (int i = 0; i < CAMP_FILES; i++) {
-        if (names[i] == NULL) continue;
+    static const int order[] = {CAMP_LOGO, CAMP_SET, CAMP_DARK, CAMP_CREW};
+    reading = load_progress;
+    for (int o = 0; o < 4; o++) {
+        const int i = order[o];
         char   path[64];
         size_t size = 0;
         snprintf(path, sizeof(path), STORY_DIR "/%s", names[i]);
         const int64_t t0   = esp_timer_get_time();
-        uint8_t*      data = read_blob(path, &size);
+        uint8_t*      data = read_blob_room(path, &size, i == CAMP_DARK ? DARK_ROOM : 0);
         const int     r    = data != NULL ? camp_load(i, data, size) : -1;
         ESP_LOGI(TAG, "%s: %u bytes in %lu ms, %s", path, (unsigned)size, (unsigned long)((esp_timer_get_time() - t0) / 1000),
                  r == 0 ? "loaded" : data != NULL ? camp_error() : size ? "no memory" : "not there");
-        if (r != 0 && data != NULL) heap_caps_free(data);
+        if ((r != 0 || i == CAMP_LOGO) && data != NULL) heap_caps_free(data);  // the logo is a copy
         if (r != 0 && i == CAMP_SET) return false;
-        if (r == 0 && i == CAMP_DARK) dark_mem = data, dark_room = size;
+        if (r == 0 && i == CAMP_DARK) dark_mem = data, dark_room = size > DARK_ROOM ? size : DARK_ROOM;
     }
+    reading = NULL;
     return true;
 }
 
@@ -317,6 +355,7 @@ static void phase_frame(phase_t* p, uint32_t render_us, uint32_t t_ms) {
 static void phase_end(phase_t* p) {
     phase_line(p);
     if (p->frames == 0) return;
+    if (p->triangles == 0) ESP_LOGE(TAG, "BENCH not a measurement: nothing was drawn");
     const float secs = (esp_timer_get_time() - p->start_us) / 1e6f;
     const float avg  = (float)p->render_us / p->frames;
     ESP_LOGI(TAG,
@@ -490,7 +529,6 @@ void app_main(void) {
     }
     tpk_crashlog_watch();
 
-    uint16_t* pictures[3];
     for (int i = 0; i < 3; i++) {
         pictures[i] = tpk_display_alloc_buffer(DEMO_W, DEMO_H);
         if (pictures[i] == NULL) {
@@ -511,7 +549,15 @@ void app_main(void) {
 
     // The scene: no data is a red screen for 3 s and a line in the log
     size_t   size = 0;
-    story         = have_card && story_load();
+    struct stat st;
+    story = have_card && stat(STORY_DIR "/set.bin", &st) == 0;
+    // before demo_init: its text pictures go where the PPA reads
+    const bool overlay = ppa_overlay_init(story ? 560 * 208 * 4 : OV_W * OV_H * 4);
+    if (story) {
+        if (overlay) tpk_display_set_overlay(ppa_overlay_draw, NULL);
+        loading_overlay = overlay;
+        story           = story_load();
+    }
     uint8_t* blob = have_card && !story ? read_blob(BLOB, &size) : NULL;
     if (!story && (blob == NULL || demo_scene_load(&scene, blob, size) != 0)) {
         ESP_LOGE(TAG, "No scene: %s %s", BLOB, blob == NULL ? "not found" : demo_error());
@@ -534,14 +580,11 @@ void app_main(void) {
     } else {
         ESP_LOGW(TAG, "No render task on core 1: one core draws");
     }
-    const bool overlay = ppa_overlay_init();  // before demo_init: its text pictures go where the PPA reads
     if (!story && demo_init(&scene) != 0) {
         ESP_LOGE(TAG, "No memory for the procedural meshes");
         leave();
     }
-    if (overlay && story) {
-        tpk_display_set_overlay(ppa_overlay_draw, NULL);
-    } else if (overlay) {
+    if (overlay && !story) {
         size_t   logo_size = 0;
         uint8_t* logo_blob = read_blob(DATA_DIR "/defeest.ov", &logo_size);
         demo_set_logo(overlay_image_load(logo_blob, (uint32_t)logo_size));
@@ -703,6 +746,8 @@ void app_main(void) {
         phase_frame(&phase, render_us, t_ms);
         frame++;
         if (frame == 1) {
+            if (!render_ready()) ESP_LOGE(TAG, "The renderer has no memory: the pictures stay black");
+            ESP_LOGI(TAG, "After the first frame: PSRAM %u free", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
             ESP_LOGI(TAG, "After the first frame: internal %u free, largest block %u",
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));

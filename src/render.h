@@ -149,5 +149,7 @@ uint32_t render_band_us(int band);
 void     render_set_clock(uint64_t (*now_us)(void));
 // Less memory, before the first picture: triangles for each core, vertices of a mesh
 void     render_set_limits(uint32_t tris, uint32_t verts);
+// 0: there was no memory for the buffers, and nothing is drawn
+int      render_ready(void);
 
 void render_set_worker(void (*start)(void (*fn)(void)), void (*join)(void));

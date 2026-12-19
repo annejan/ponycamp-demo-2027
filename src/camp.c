@@ -20,6 +20,19 @@
 
 #define PI 3.14159265f
 
+// The big tables stay out of the badge's internal RAM: the tiles need it
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+static void* big_alloc(size_t n) {
+    return heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+#else
+#include <stdlib.h>
+static void* big_alloc(size_t n) {
+    return malloc(n);
+}
+#endif
+
 static char error[96];
 const char* camp_error(void) {
     return error;
@@ -37,7 +50,7 @@ static struct {
     int            ready;
     render_tex_t   tex[MAX_TEX];
     render_chunk_t chunk[MAX_CHUNK];
-    render_card_t  card[MAX_CARD];
+    render_card_t* card;        // MAX_CARD
     float          bulb[MAX_BULB][4];
     float          lantern[MAX_LANTERN][3];
     int            ntex, nchunk, ncard, nbulb, nlantern;
@@ -47,7 +60,7 @@ static struct {
         render_tex_t tex[MAX_TEX];
         const float* k;  // 6 for each card
     } mood[3];
-    float own_k[MAX_CARD][6];
+    float (*own_k)[6];          // MAX_CARD
     float ground[41][41];
     int   now;
 } C;
@@ -83,6 +96,9 @@ static int load_textures(render_tex_t* out, int n, const uint8_t* b, const uint8
 
 static int load_set(const uint8_t* b, size_t size) {
     memset(&C, 0, sizeof(C));
+    C.card  = big_alloc(MAX_CARD * sizeof(C.card[0]));
+    C.own_k = big_alloc(MAX_CARD * sizeof(C.own_k[0]));
+    if (C.card == NULL || C.own_k == NULL) return fail("no memory");
     if (size < 24 || memcmp(b, "PCS1", 4) != 0) return fail("not a PCS1 file");
     C.ntex = (int)u32(b + 4), C.nchunk = (int)u32(b + 8), C.ncard = (int)u32(b + 12), C.nbulb = (int)u32(b + 16);
     C.nlantern = (int)u32(b + 20);
@@ -118,7 +134,7 @@ static int load_set(const uint8_t* b, size_t size) {
 
 int camp_load(int what, uint8_t* b, size_t size) {
     if (what == CAMP_SET) return load_set(b, size);
-    if (!C.ready) return fail("the set comes first");
+    if (!C.ready && what != CAMP_LOGO) return fail("the set comes first");
     if (what == CAMP_CREW) return crew_load(b, size) == 0 ? 0 : fail(crew_error());
     if (what == CAMP_LOGO) return (logo = overlay_image_load(b, (uint32_t)size)) != NULL ? 0 : fail("not an image");
     if (size < 12 || memcmp(b, "PCA1", 4) != 0) return fail("not a PCA1 file");
@@ -130,7 +146,6 @@ int camp_load(int what, uint8_t* b, size_t size) {
         if (C.mood[m].tex[i].w == 0) C.mood[m].tex[i] = C.mood[0].tex[i];
     C.mood[m].k     = (const float*)(b + 12 + C.ntex * 40);
     C.mood[m].ready = 1;
-    if (m == 2) C.mood[1].ready = 0;  // the dark may have been where the dawn is now
     return 0;
 }
 
@@ -502,7 +517,7 @@ static void others(float t, float b) {
         p.j[H_NECK].a[2] = 0.35f * sinf(t * 70) * (1 - u);
         p.j[H_TAIL].a[0] = -0.8f * (1 - u);
     } else if (t >= T_DAWN) {
-        gx = 0.75f, gz = -2.35f, gyaw = -2.3f;  // looking for what the people left
+        gx = -2.95f, gz = -2.45f, gyaw = 0.75f;  // is that jacket food?
         move_horse(&p, t, 0.77f, 0.2f, 0.95f);
     } else if (t >= T_BACK) {
         gx = 1.55f, gz = -2.05f, gyaw = atan2f(-gx, -gz);
@@ -729,8 +744,8 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
     render_set_particles(parts, np);
 
     // What moves is lit here: the sky, the moon or the sun, the lamps, the fire
-    static const float ambient[3][3] = {{0.30f, 0.30f, 0.36f}, {0.13f, 0.17f, 0.27f}, {0.60f, 0.50f, 0.52f}};
-    static const float sun[3][3]     = {{0.30f, 0.33f, 0.44f}, {0.50f, 0.60f, 0.82f}, {0.80f, 0.55f, 0.36f}};
+    static const float ambient[3][3] = {{0.30f, 0.30f, 0.36f}, {0.13f, 0.17f, 0.27f}, {0.52f, 0.44f, 0.46f}};
+    static const float sun[3][3]     = {{0.30f, 0.33f, 0.44f}, {0.50f, 0.60f, 0.82f}, {0.62f, 0.43f, 0.28f}};
     static const float dir[3][3]     = {{0.28f, 0.43f, 0.85f}, {0.28f, 0.43f, 0.85f}, {0.83f, 0.31f, -0.46f}};
     render_light_t     light         = {.fire_pos = {0, 0.75f, 0}, .fire_radius = 8.5f};
     for (int k = 0; k < 3; k++) {
@@ -746,20 +761,29 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
 
 // ---------------------------------------------------------------- the words
 
+static uint32_t words_frame;  // counts the pictures
 static const ov_image_t* text(int id, const text_font_t* font, const char* s) {
-    static ov_image_t* made[WORDS + 24];
-    if (made[id] == NULL) made[id] = overlay_text_a8(font, s);
-    return made[id];
+    static struct {
+        ov_image_t* img;
+        uint32_t    frame;
+    } made[WORDS + 24];
+    if (made[id].img == NULL) {
+        // the lines of a while ago make room: no picture on its way to the panel has them
+        for (int i = 0; i < WORDS + 24; i++) {
+            if (made[i].img != NULL && words_frame - made[i].frame > 30) overlay_image_free(made[i].img), made[i].img = NULL;
+        }
+        made[id].img = overlay_text_a8_fit(font, s, 690);
+    }
+    made[id].frame = words_frame;
+    return made[id].img;
 }
 
 static void words(ov_frame_t* f, int id, const text_font_t* font, const char* s, int y, float k, uint32_t rgb) {
     const ov_image_t* img = k > 0.01f ? text(id, font, s) : NULL;
     if (img == NULL) return;
-    // the PPA makes a long line smaller
-    const float scale = img->w > 690 ? 690.0f / img->w : 1.0f;
-    const int   a = (int)(clampf(k, 0, 1) * 255), w = overlay_scaled(img->w, scale), h = overlay_scaled(img->h, scale), x = (OV_W - w) / 2;
-    overlay_add_a8(f, img, x + 2, y + 2, w, h, a * 3 / 4, 0x000000);
-    overlay_add_a8(f, img, x, y, w, h, a, rgb);
+    const int a = (int)(clampf(k, 0, 1) * 255), x = (OV_W - img->w) / 2;
+    overlay_add_a8(f, img, x + 2, y + 2, img->w, img->h, a * 3 / 4, 0x000000);
+    overlay_add_a8(f, img, x, y, img->w, img->h, a, rgb);
 }
 
 // In, stay, out
@@ -771,8 +795,9 @@ void camp_overlay(struct ov_frame_s* f, uint32_t t_ms) {
     const float    t     = t_ms / 1000.0f;
     const uint32_t cream = 0xFFF2D8, gold = 0xFFC44D;
     int            id = WORDS;
+    words_frame++;
     if (logo != NULL) {
-        const float k = shown(t, 0.8f, T_TITLE - 0.3f, 0.7f);
+        const float k = shown(t, -1, T_TITLE - 0.3f, 0.7f);
         if (k > 0.01f) overlay_add(f, logo, (OV_W - logo->w) / 2, 60, logo->w, logo->h, (int)(k * 255), false);
     }
     words(f, id++, &font_small_hi, "presents", 250, shown(t, 1.6f, T_TITLE - 0.3f, 0.6f), cream);

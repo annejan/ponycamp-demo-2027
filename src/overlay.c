@@ -101,6 +101,39 @@ ov_image_t* overlay_text_a8(const text_font_t* font, const char* s) {
     return img;
 }
 
+void overlay_image_free(ov_image_t* img) {
+    if (img == NULL) return;
+    free(img->argb);
+    free(img->a8);
+    free(img);
+}
+
+ov_image_t* overlay_text_a8_fit(const text_font_t* font, const char* s, int most) {
+    ov_image_t* big = overlay_text_a8(font, s);
+    if (big == NULL || big->w <= most) return big;
+    const int   w = most & ~1, h = (big->h * w / big->w + 1) & ~1;
+    ov_image_t* img = overlay_image_alloc_a8(w, h);
+    if (img != NULL) {
+        for (int x = 0; x < w; x++) {  // each point the mean of what it covers
+            const float x0 = (float)x * big->w / w, x1 = (float)(x + 1) * big->w / w;
+            for (int y = 0; y < h; y++) {
+                const float y0 = (float)y * big->h / h, y1 = (float)(y + 1) * big->h / h;
+                float       sum = 0, area = 0;
+                for (int i = (int)x0; i < big->w && i < x1; i++) {
+                    const float wx = (i + 1 < x1 ? i + 1 : x1) - (i > x0 ? i : x0);
+                    for (int j = (int)y0; j < big->h && j < y1; j++) {
+                        const float a = wx * ((j + 1 < y1 ? j + 1 : y1) - (j > y0 ? j : y0));
+                        sum += a * big->a8[i * big->h + j], area += a;
+                    }
+                }
+                img->a8[x * h + y] = (uint8_t)(area > 0 ? sum / area + 0.5f : 0);
+            }
+        }
+    }
+    overlay_image_free(big);
+    return img;
+}
+
 static uint32_t u32le(const uint8_t* p) {
     return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }

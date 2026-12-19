@@ -61,9 +61,9 @@ static void* fast_alloc(size_t n) {
 #define TILES_Y   ((DEMO_H + TILE_H - 1) / TILE_H)
 #define TILES     (TILES_X * TILES_Y)
 #define CORES     2
-// Set up triangles, per core; vertices of one mesh (render_set_limits)
+// Set up triangles, half of what the two cores share; vertices of one mesh (render_set_limits)
 static uint32_t max_tris = 12000, max_verts = 8192;
-#define MAX_BINS  60000  // triangle-in-tile entries, per core
+static uint32_t max_bins = 60000;  // triangle-in-tile entries, per core
 #define MAX_CHUNKS 96
 #define CARDS_ITEM 32  // cards in one piece of work
 #define MAX_CARDS  1024
@@ -121,7 +121,7 @@ typedef struct {
     tri_t*    tris;
     int16_t (*bbox)[4];            // per triangle: bx0, by0, bx1, by1, for bin()
     int       ntris;
-    uint16_t* bin_index;           // MAX_BINS entries: triangle numbers, tile by tile
+    uint16_t* bin_index;           // max_bins entries: triangle numbers, tile by tile
     int       bin_start[TILES + 1];
     int       bin_count[TILES];
     vert_t*   verts;               // max_verts, PSRAM
@@ -180,7 +180,7 @@ void render_set_worker(void (*start)(void (*fn)(void)), void (*join)(void)) {
     R.worker_join  = join;
 }
 void render_set_limits(uint32_t tris, uint32_t verts) {
-    if (!R.ready) max_tris = tris, max_verts = verts;
+    if (!R.ready) max_tris = tris, max_verts = verts, max_bins = tris * 5;
 }
 
 void render_set_clock(uint64_t (*now_us)(void)) {
@@ -205,15 +205,29 @@ uint32_t render_band_pixels(int band) {
 #define LOD_DENSITY 0.15f  // pick_lod
 static float lod_density = LOD_DENSITY;
 
+// Core 0 fills the triangles from the front, core 1 from the back: which of
+// them gets the many is never the same
+static inline int slot(const core_t* k, int i) {
+    return k == &R.core[0] ? i : (int)max_tris * CORES - 1 - i;
+}
+static inline int full(const core_t* k) {
+    const core_t* other = &R.core[k == &R.core[0]];
+    return k->ntris + __atomic_load_n(&other->ntris, __ATOMIC_RELAXED) >= (int)max_tris * CORES - 8;
+}
+
+int render_ready(void) {
+    return R.ready;
+}
+
 static int init(void) {
 #ifndef ESP_PLATFORM
     if (getenv("R3D_DENS")) lod_density = strtof(getenv("R3D_DENS"), NULL);  // desktop: try other densities
 #endif
     for (int c = 0; c < CORES; c++) {
         core_t* k      = &R.core[c];
-        k->tris        = big_alloc(sizeof(tri_t) * max_tris);
-        k->bin_index   = big_alloc(sizeof(uint16_t) * MAX_BINS);
-        k->bbox        = big_alloc(sizeof(k->bbox[0]) * max_tris);
+        k->tris        = c ? R.core[0].tris : big_alloc(sizeof(tri_t) * max_tris * CORES);
+        k->bin_index   = big_alloc(sizeof(uint16_t) * max_bins);
+        k->bbox        = c ? R.core[0].bbox : big_alloc(sizeof(k->bbox[0]) * max_tris * CORES);
         k->verts       = big_alloc(sizeof(vert_t) * max_verts);
         k->verts_fast  = fast_alloc(sizeof(vert_t) * FAST_VERTS);
         k->tile_colour = fast_alloc(sizeof(uint16_t) * TILE_W * TILE_H);
@@ -405,8 +419,8 @@ static HOT void setup(core_t* k, const vert_t* p0, const vert_t* p1, const vert_
     float bx0 = fminf(p0->sx, fminf(p1->sx, p2->sx)), bx1 = fmaxf(p0->sx, fmaxf(p1->sx, p2->sx));
     float by0 = fminf(p0->sy, fminf(p1->sy, p2->sy)), by1 = fmaxf(p0->sy, fmaxf(p1->sy, p2->sy));
     if (bx1 < 0.0f || by1 < 0.0f || bx0 >= DEMO_W || by0 >= DEMO_H) return;
-    if (k->ntris >= (int)max_tris) return;
-    tri_t*         t = &k->tris[k->ntris];
+    if (full(k)) return;
+    tri_t*         t = &k->tris[slot(k, k->ntris)];
     const vert_t* v[3] = {p0, p2, p1};  // turned so that the edges below are >= 0 inside
     // E_ij(x, y) = (y - yi)(xj - xi) - (x - xi)(yj - yi): A x + B y + C
     for (int e = 0; e < 3; e++) {
@@ -456,7 +470,7 @@ static HOT void setup(core_t* k, const vert_t* p0, const vert_t* p1, const vert_
     t->by0         = (int16_t)fmaxf(0.0f, floorf(by0));
     t->bx1         = (int16_t)fminf(DEMO_W - 1, ceilf(bx1));
     t->by1         = (int16_t)fminf(DEMO_H - 1, ceilf(by1));
-    int16_t* bb    = k->bbox[k->ntris];
+    int16_t* bb    = k->bbox[slot(k, k->ntris)];
     bb[0] = t->bx0, bb[1] = t->by0, bb[2] = t->bx1, bb[3] = t->by1;
     k->ntris++;
 }
@@ -567,7 +581,7 @@ static HOT void object_vertices(core_t* k, int index) {
 static HOT void bin(core_t* k) {
     memset(k->bin_count, 0, sizeof(k->bin_count));
     for (int i = 0; i < k->ntris; i++) {
-        const int16_t* b = k->bbox[i];
+        const int16_t* b = k->bbox[slot(k, i)];
         for (int ty = b[1] / TILE_H; ty <= b[3] / TILE_H; ty++)
             for (int tx = b[0] / TILE_W; tx <= b[2] / TILE_W; tx++) k->bin_count[ty * TILES_X + tx]++;
     }
@@ -577,7 +591,7 @@ static HOT void bin(core_t* k) {
         total += k->bin_count[i];
     }
     k->bin_start[TILES] = total;
-    if (total > MAX_BINS) {  // too many: drop the latest triangles
+    if (total > (int)max_bins) {  // too many: drop the latest triangles
         k->ntris /= 2;
         bin(k);
         return;
@@ -585,9 +599,9 @@ static HOT void bin(core_t* k) {
     int fill[TILES];
     memcpy(fill, k->bin_start, sizeof(fill));
     for (int i = 0; i < k->ntris; i++) {
-        const int16_t* b = k->bbox[i];
+        const int16_t* b = k->bbox[slot(k, i)];
         for (int ty = b[1] / TILE_H; ty <= b[3] / TILE_H; ty++)
-            for (int tx = b[0] / TILE_W; tx <= b[2] / TILE_W; tx++) k->bin_index[fill[ty * TILES_X + tx]++] = (uint16_t)i;
+            for (int tx = b[0] / TILE_W; tx <= b[2] / TILE_W; tx++) k->bin_index[fill[ty * TILES_X + tx]++] = (uint16_t)slot(k, i);
     }
 }
 
@@ -753,8 +767,8 @@ static HOT void setup_baked(core_t* k, const vert_t* p0, const vert_t* p1, const
     const float bx0 = fminf(p0->sx, fminf(p1->sx, p2->sx)), bx1 = fmaxf(p0->sx, fmaxf(p1->sx, p2->sx));
     const float by0 = fminf(p0->sy, fminf(p1->sy, p2->sy)), by1 = fmaxf(p0->sy, fmaxf(p1->sy, p2->sy));
     if (bx1 < 0.0f || by1 < 0.0f || bx0 >= DEMO_W || by0 >= DEMO_H) return;
-    if (k->ntris >= (int)max_tris) return;
-    tri_t*         t    = &k->tris[k->ntris];
+    if (full(k)) return;
+    tri_t*         t    = &k->tris[slot(k, k->ntris)];
     const vert_t*  v[3] = {p0, p2, p1};
     for (int e = 0; e < 3; e++) {
         const vert_t* a = v[e];
@@ -788,7 +802,7 @@ static HOT void setup_baked(core_t* k, const vert_t* p0, const vert_t* p1, const
     t->by0      = (int16_t)(by0 > 0.0f ? (int)by0 : 0);
     t->bx1      = (int16_t)(bx1 < DEMO_W - 2 ? (int)bx1 + 1 : DEMO_W - 1);
     t->by1      = (int16_t)(by1 < DEMO_H - 2 ? (int)by1 + 1 : DEMO_H - 1);
-    int16_t* bb = k->bbox[k->ntris];
+    int16_t* bb = k->bbox[slot(k, k->ntris)];
     bb[0] = t->bx0, bb[1] = t->by0, bb[2] = t->bx1, bb[3] = t->by1;
     k->ntris++;
 }
@@ -1325,7 +1339,6 @@ static HOT void draw_tiles(core_t* k) {
 
 static void core_setup(int c) {
     core_t* k = &R.core[c];
-    k->ntris  = 0;
     k->nshades  = 0;
     k->water_y0 = DEMO_H;
     k->water_y1 = -1;
@@ -1375,6 +1388,7 @@ static int   by_key(const void* a, const void* b) {
 void render_frame(uint16_t* out, const render_obj_t* objs, int count, const render_light_t* l) {
     if (!R.ready && init() != 0) return;
     if (count > RENDER_MAX_OBJECTS) count = RENDER_MAX_OBJECTS;
+    R.core[0].ntris = R.core[1].ntris = 0;
     R.fb    = out;
     R.objs  = objs;
     R.count = count;

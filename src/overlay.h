@@ -62,6 +62,10 @@ ov_image_t* overlay_image_alloc(int w, int h);
 ov_image_t* overlay_image_alloc_a8(int w, int h);
 // `s` as alpha only (no shadow: draw it twice, offset, in two colours).
 ov_image_t* overlay_text_a8(const text_font_t* font, const char* s);
+// The same, made smaller when it is wider than `most` (the PPA turns an a8
+// picture only as it is)
+ov_image_t* overlay_text_a8_fit(const text_font_t* font, const char* s, int most);
+void        overlay_image_free(ov_image_t* img);
 // "OV32" blob from tools/img2ov.py; NULL when it is not one.
 ov_image_t* overlay_image_load(const uint8_t* blob, uint32_t size);
 // `s` in `colour` (0xRRGGBB) with a dark shadow `shadow` pixels down right.

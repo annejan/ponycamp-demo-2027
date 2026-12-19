@@ -21,10 +21,9 @@
 
 static const char* TAG = "overlay";
 
-#define SCRATCH_BYTES ((OV_W * OV_H * 4 + 127) & ~127)
-
 static ppa_client_handle_t srm_client, blend_client;
 static uint32_t*           scratch;
+static uint32_t            scratch_bytes;
 static ov_frame_t          frames[PPA_OVERLAY_SLOTS];
 static const uint16_t*     owners[PPA_OVERLAY_SLOTS];
 static volatile uint32_t   busy_us, items_drawn, failures;
@@ -33,9 +32,10 @@ static void* alloc_ppa(uint32_t bytes) {
     return heap_caps_aligned_calloc(128, 1, bytes, MALLOC_CAP_SPIRAM);
 }
 
-bool ppa_overlay_init(void) {
+bool ppa_overlay_init(uint32_t bytes) {
+    scratch_bytes = (bytes + 127) & ~127u;
     overlay_set_alloc(alloc_ppa);
-    scratch = alloc_ppa(SCRATCH_BYTES);
+    scratch = alloc_ppa(scratch_bytes);
     const ppa_client_config_t srm   = {.oper_type = PPA_OPERATION_SRM};
     const ppa_client_config_t blend = {.oper_type = PPA_OPERATION_BLEND};
     if (scratch == NULL || ppa_register_client(&srm, &srm_client) != ESP_OK ||
@@ -110,7 +110,7 @@ static void draw_item(const ov_item_t* it, uint16_t* panel, size_t pw, size_t ph
              .out =
             {
                      .buffer      = scratch,
-                     .buffer_size = SCRATCH_BYTES,
+                     .buffer_size = scratch_bytes,
                      .pic_w       = bw,
                      .pic_h       = bh,
                      .srm_cm      = PPA_SRM_COLOR_MODE_ARGB8888,
