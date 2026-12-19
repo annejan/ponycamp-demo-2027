@@ -647,7 +647,11 @@ static void nothing_behind(uint16_t* buf, int stride, int x0, int y0, int w, int
     for (int y = 0; y < h; y++) memset(buf + y * stride, 0, (size_t)w * 2);  // the sky covers it all
 }
 
+static uint64_t (*clock_us)(void);
+static uint32_t setup_us;
+
 void camp_render(uint16_t* fb, uint32_t t_ms) {
+    const uint64_t t0 = clock_us != NULL ? clock_us() : 0;
     static int init;
     if (!init) {
         flame_init();
@@ -756,7 +760,15 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
     light.fire[0] = 1.75f * flick * N.fade, light.fire[1] = 1.02f * flick * N.fade, light.fire[2] = 0.42f * flick * N.fade;
     const render_obj_t* objs;
     const int           n = crew_objects(&objs);
+    setup_us              = clock_us != NULL ? (uint32_t)(clock_us() - t0) : 0;
     render_frame(fb, objs, n, &light);
+}
+
+void camp_set_clock(uint64_t (*now_us)(void)) {
+    clock_us = now_us;
+}
+uint32_t camp_setup_us(void) {
+    return setup_us;
 }
 
 // ---------------------------------------------------------------- the words

@@ -18,6 +18,9 @@ enum { CAMP_SET, CAMP_DARK, CAMP_DAWN, CAMP_CREW, CAMP_LOGO, CAMP_FILES };
 // 0, or -1 with a message in camp_error()
 int         camp_load(int what, uint8_t* blob, size_t size);
 const char* camp_error(void);
+// The time before render_frame: who is where, the bones and the skins
+void     camp_set_clock(uint64_t (*now_us)(void));
+uint32_t camp_setup_us(void);
 uint32_t    camp_length_ms(void);
 int         camp_dark_done(uint32_t t_ms);
 void        camp_render(uint16_t* fb, uint32_t t_ms);

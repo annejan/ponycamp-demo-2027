@@ -339,7 +339,7 @@ static void phase_frame(phase_t* p, uint32_t render_us, uint32_t t_ms) {
     p->pixels += render_pixels_drawn();
     p->triangles += render_triangles_drawn();
     if (p->copies == 0) {
-        const demo_stages_t st = story ? (demo_stages_t){0} : demo_stages();
+        const demo_stages_t st = story ? (demo_stages_t){.scene = camp_setup_us()} : demo_stages();
         p->sky += st.sky;
         p->scene += st.scene;
         p->particles += st.particles;
@@ -446,7 +446,7 @@ static void probe(uint16_t* pic, unsigned start_s) {
                 tpk_display_present(pic);
                 tpk_display_present_wait();
             }
-            const demo_stages_t st = demo_stages();
+            const demo_stages_t st = story ? (demo_stages_t){.scene = camp_setup_us()} : demo_stages();
             scene += st.scene;
             sky += st.sky;
             b0 += render_band_us(0);
@@ -575,6 +575,7 @@ void app_main(void) {
     if (!story) bench_init(&scene);
     demo_set_clock(clock_us);
     render_set_clock(clock_us);
+    camp_set_clock(clock_us);
     if (worker_init()) {
         render_set_worker(worker_start, worker_join);
     } else {
