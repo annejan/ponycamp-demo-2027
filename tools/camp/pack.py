@@ -55,14 +55,13 @@ def q565(c):
 
 
 def texels(night, fire):
-    """Two RGB pictures 0..1 in 32 bits: 5 bits a colour, dithered by noise, with
-    5 bits of room above each (the other picture's): src/stage.c lights three
-    colours with one multiplication."""
-    def five(c):
-        v = np.floor(c * 31 + rng.random(c.shape, np.float32)).astype(np.uint32)
-        v = np.minimum(v, 31)
-        return v[..., 2] | v[..., 1] << 10 | v[..., 0] << 20
-    return five(night) | five(fire) << 5
+    """Two RGB pictures 0..1 in 32 bits, dithered by noise, each colour with
+    room above it: src/stage.c lights three colours with one multiplication."""
+    def bits(c, top):
+        v = np.floor(c * np.array(top, np.float32) + rng.random(c.shape, np.float32)).astype(np.uint32)
+        return np.minimum(v, np.array(top, np.uint32))
+    n, f = bits(night, (31, 63, 31)), bits(fire, (31, 31, 31))
+    return n[..., 2] | n[..., 0] << 11 | n[..., 1] << 21 | f[..., 2] << 5 | f[..., 0] << 16 | f[..., 1] << 27
 
 
 textures, blob = [], bytearray()
@@ -338,7 +337,7 @@ def tex_head(w_, h_, l, bits, off, base):
     return struct.pack("<4I6I", w_, h_, l, bits, *[0 if o is None else o + base for o in off], *([0] * (6 - len(off))))
 
 
-head = struct.pack("<4s5I", b"PCS2", len(textures), len(chunks), len(cards), len(G["bulbs"]), len(G["lanterns"]))
+head = struct.pack("<4s5I", b"PCS3", len(textures), len(chunks), len(cards), len(G["bulbs"]), len(G["lanterns"]))
 body = bytearray()
 n_head = len(head) + len(textures) * 40 + len(chunks) * 48 + len(cards) * 64 + len(G["bulbs"]) * 16 + len(G["lanterns"]) * 12 + 41 * 41 * 4
 base = (n_head + 63) // 64 * 64
@@ -381,7 +380,7 @@ def pack_alt(name, light, e):
     textures.append((0, 0, 0, 0, []))
     n_head = 12 + len(textures) * 40 + len(cards) * 24
     base = (n_head + 63) // 64 * 64
-    out = struct.pack("<4s2I", b"PCA2", len(textures), len(cards))
+    out = struct.pack("<4s2I", b"PCA3", len(textures), len(cards))
     for w_, h_, l, bits, off in textures:
         out += tex_head(w_, h_, l, bits, off, base)
     for q in cards:

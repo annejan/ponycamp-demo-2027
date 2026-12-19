@@ -12,9 +12,9 @@
 #include "render.h"
 
 // ---- The baked set (tools/camp): surfaces whose light Cycles worked out.
-// A texel holds two pictures, one for each group of lights, 5 bits a colour:
-// the night's at bits 0 (blue), 10 and 20, the camp fire's at 5, 15 and 25; a
-// pixel is night * ka + fire * kb. A texel of 0 is a hole (STAGE_CUTOUT).
+// A texel holds two pictures, one for each group of lights: the night's blue
+// at bit 0 (5 bits), red at 11 (5), green at 21 (6), the camp fire's in the
+// gaps at 5, 16 and 27 (5 each); a pixel is night * ka + fire * kb. A texel of 0 is a hole (STAGE_CUTOUT).
 #define STAGE_LEVELS 6
 typedef struct {
     uint16_t    w, h;  // level 0; w a power of two

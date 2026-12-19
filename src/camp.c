@@ -128,7 +128,7 @@ static int load_set(uint8_t* b, size_t size) {
     C.card  = big_alloc(MAX_CARD * sizeof(C.card[0]));
     C.own_k = big_alloc(MAX_CARD * sizeof(C.own_k[0]));
     if (C.card == NULL || C.own_k == NULL) return fail("no memory");
-    if (size < 24 || memcmp(b, "PCS2", 4) != 0) return fail("not a PCS2 file");
+    if (size < 24 || memcmp(b, "PCS3", 4) != 0) return fail("not a PCS3 file");
     C.ntex = (int)u32(b + 4), C.nchunk = (int)u32(b + 8), C.ncard = (int)u32(b + 12), C.nbulb = (int)u32(b + 16);
     C.nlantern = (int)u32(b + 20);
     if ((unsigned)C.ntex > MAX_TEX || (unsigned)C.nchunk > MAX_CHUNK || (unsigned)C.ncard > MAX_CARD || (unsigned)C.nbulb > MAX_BULB ||
@@ -180,7 +180,7 @@ int camp_load(int what, uint8_t* b, size_t size) {
         return 0;
     }
     if (what == CAMP_LOGO) return (logo = overlay_image_load(b, (uint32_t)size)) != NULL ? 0 : fail("not an image");
-    if (size < 12 || memcmp(b, "PCA2", 4) != 0) return fail("not a PCA2 file");
+    if (size < 12 || memcmp(b, "PCA3", 4) != 0) return fail("not a PCA3 file");
     if ((int)u32(b + 4) != C.ntex || (int)u32(b + 8) != C.ncard) return fail("made for another set.bin");
     if (12 + (size_t)C.ntex * 40 + (size_t)C.ncard * 24 > size) return fail("cut off");
     const int m = what == CAMP_DARK ? 1 : 2;

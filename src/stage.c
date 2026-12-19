@@ -9,8 +9,8 @@
 //  - An actor's vertices go from the bone straight to the screen, and their
 //    lights are two numbers, how much night and how much fire.
 //  - A texel is 32 bits with both pictures in it, the one with the night's
-//    lamps and the one with the fire's light, 5 bits a colour with 5 bits of
-//    room above each. So one multiplication lights three colours, and a
+//    lamps and the one with the fire's light, 5 or 6 bits a colour, each with
+//    room above it. So one multiplication lights three colours, and a
 //    pixel is night * ka + fire * kb in two of them. All that is drawn has
 //    such texels, the actors too.
 //  - Small triangles (nearly all) have straight texture coordinates. The big
@@ -85,6 +85,7 @@ INLINE float maxf(float a, float b) {
 #define TEX_W     512  // the actors'
 #define TEX_H     256
 #define TEX_LEVELS 3
+#define LEVEL_BIAS 1.15f  // more: a level with larger texels sooner, and fewer of them to fetch
 #define ACTOR_TEXELS (TEX_W * TEX_H * 21 / 16)  // of the three levels
 
 // ------------------------------------------------------------------- state
@@ -263,7 +264,7 @@ int stage_init(void) {
             // two more patterns, unlike the first, so that u, v and colour do not go together
             q->su = ((int32_t)bayer[x][y] * 2 - 15) * 2048;
             q->sv = ((int32_t)bayer[3 - y][(x + 2) & 3] * 2 - 15) * 2048;
-            q->d  = b | b << 10 | b << 20;
+            q->d  = b | b << 11 | b << 22;
             q->dk = (uint8_t)(bayer[(y + 1) & 3][3 - x] * 4 + 2);
             q->rb = b << 2 | b << 22;
         }
@@ -274,22 +275,24 @@ int stage_init(void) {
 
 // ------------------------------------------------------------- the textures
 
-#define FIELDS 0x01F07C1Fu  // blue, green, red of the night; the fire's are 5 bits up
+// blue at bit 0, red at 11, green at 21: shifted 4 down, its halves are RGB565
+#define NIGHT 0x07E0F81Fu
+#define FIRE  0x07C0F81Fu  // the fire's, 5 bits up; its green has one bit less
+#define OVER  0x80100200u  // a colour is more than it can be
 
-INLINE uint32_t pack555(int r, int g, int b) {
-    return (uint32_t)b | (uint32_t)g << 10 | (uint32_t)r << 20;
-}
-
+// The actors' texels have their own places, 5 bits a colour: blue at 0, green
+// at 10, red at 20, the fire's 5 up. Blue and red need 12 bits for 1/64 steps.
 int stage_actor_texture(int mood, const uint16_t* px, const float night[3], const float fire[3]) {
     uint32_t* const to = S.actor_px[mood] != NULL ? S.actor_px[mood] : big_alloc(ACTOR_TEXELS * 4);
     if (to == NULL) return -1;
-    uint32_t lut[2][3][64];
+    uint32_t lut[2][3][64];  // where each colour goes
+    static const uint8_t at[3] = {20, 10, 0};
     for (int w = 0; w < 2; w++)
         for (int c = 0; c < 3; c++)
             for (int i = 0; i < 64; i++) {
                 const int   n = c == 1 ? 63 : 31;
                 const float v = (i > n ? n : i) * (31.0f / n) * (w ? fire : night)[c] + 0.5f;
-                lut[w][c][i]  = v > 31 ? 31 : (uint32_t)v;
+                lut[w][c][i]  = (v > 31 ? 31u : (uint32_t)v) << at[c] << (w ? 5 : 0);
             }
     uint32_t* o = to;
     for (int l = 0; l < TEX_LEVELS; l++) {
@@ -302,7 +305,7 @@ int stage_actor_texture(int mood, const uint16_t* px, const float night[3], cons
                     for (int i = 0; i < s; i++) r += q[i] >> 11, g += (q[i] >> 5) & 63, b += q[i] & 31;
                 }
                 r /= n, g /= n, b /= n;
-                *o++ = 0x80000000u | pack555(lut[0][0][r], lut[0][1][g], lut[0][2][b]) | pack555(lut[1][0][r], lut[1][1][g], lut[1][2][b]) << 5;
+                *o++ = lut[0][0][r] | lut[0][1][g] | lut[0][2][b] | lut[1][0][r] | lut[1][1][g] | lut[1][2][b];
             }
         }
     }
@@ -445,7 +448,7 @@ INLINE void setup(core_t* k, const sv_t* a, const sv_t* b, const sv_t* c, const 
     union {
         float    f;
         uint32_t i;
-    } e   = {most * 1.15f};
+    } e   = {most * LEVEL_BIAS};
     int L = (int)(e.i >> 23) - 127;
     L     = L < tex->first ? tex->first : L >= tex->levels ? tex->levels - 1 : L;
 
@@ -959,55 +962,70 @@ INLINE edge_t edge(const int16_t* x, const int16_t* y, int a, int b, int row) {
     return e;
 }
 
-// Runs the code given for each row with pixels: y, and xs to xe (that one not)
-#define ROWS(T, ...)                                                                                          \
-    const int corners_ = T->flags & F_QUAD ? 4 : 3;                                                           \
-    int       y = (T->y[0] + 7) >> 4, end = T->y[1] > T->y[2] ? T->y[1] : T->y[2];                            \
-    if (corners_ == 4 && T->y[3] > end) end = T->y[3];                                                        \
-    end = (end + 7) >> 4;                                                                                     \
-    if (y < ty0) y = ty0;                                                                                     \
-    if (end > ty0 + TILE_H) end = ty0 + TILE_H;                                                               \
-    if (end > DEMO_H) end = DEMO_H;                                                                           \
-    const int x_end = tx0 + TILE_W < DEMO_W ? tx0 + TILE_W : DEMO_W;                                          \
-    edge_t    l = {0, 0}, r = {0, 0};                                                                         \
-    int       il = 0, ir = 0, l_end = y, r_end = y;                              \
-    while (y < end) {                                                                                         \
-        if (l_end <= y) {                                                                                     \
-            int from;                                                                                         \
-            do {                                                                                              \
-                from = il, il = il == 0 ? corners_ - 1 : il - 1, l_end = (T->y[il] + 7) >> 4;                 \
-            } while (l_end <= y);                                                                             \
-            l = edge(T->x, T->y, from, il, y);                                                                \
-        }                                                                                                     \
-        if (r_end <= y) {                                                                                     \
-            int from;                                                                                         \
-            do {                                                                                              \
-                from = ir, ir = ir == corners_ - 1 ? 0 : ir + 1, r_end = (T->y[ir] + 7) >> 4;                 \
-            } while (r_end <= y);                                                                             \
-            r = edge(T->x, T->y, from, ir, y);                                                                \
-        }                                                                                                     \
-        int stop = l_end < r_end ? l_end : r_end;                                                             \
-        if (stop > end) stop = end;                                                                           \
-        do {                                                                                                  \
-            int xs = l.x >> 16, xe = r.x >> 16;                                                               \
-            l.x += l.dx, r.x += r.dx;                                                                         \
-            if (xs < tx0) xs = tx0;                                                                           \
-            if (xe > x_end) xe = x_end;                                                                       \
-            if (xs < xe) {                                                                                    \
-                __VA_ARGS__                                                                                   \
-            }                                                                                                 \
-        } while (++y < stop);                                                                                 \
+// The part of each row of a tile that a shape covers: from tx0 + a on, up to b.
+// Returns the first row in the tile, how many there are in *n. The narrow
+// loops keep their numbers in registers; with the pixels in them too there
+// are not enough.
+typedef struct {
+    uint8_t a, b;
+} row_t;
+static HOT int rows_of(const int16_t* px, const int16_t* py, int quad, int tx0, int ty0, row_t* out, int* n) {
+    const int count = quad ? 4 : 3;
+    int       y = (py[0] + 7) >> 4, end = py[1] > py[2] ? py[1] : py[2];
+    if (quad && py[3] > end) end = py[3];
+    end = (end + 7) >> 4;
+    if (y < ty0) y = ty0;
+    if (end > ty0 + TILE_H) end = ty0 + TILE_H;
+    if (end > DEMO_H) end = DEMO_H;
+    const int width = DEMO_W - tx0 < TILE_W ? DEMO_W - tx0 : TILE_W, first = y - ty0, left = tx0 << 16;
+    edge_t    l = {0, 0}, r = {0, 0};
+    int       il = 0, ir = 0, l_end = y, r_end = y;  // where the edges go to, and up to which row
+    while (y < end) {
+        if (l_end <= y) {
+            int from;
+            do {
+                from = il, il = il == 0 ? count - 1 : il - 1, l_end = (py[il] + 7) >> 4;
+            } while (l_end <= y);
+            l = edge(px, py, from, il, y), l.x -= left;
+        }
+        if (r_end <= y) {
+            int from;
+            do {
+                from = ir, ir = ir == count - 1 ? 0 : ir + 1, r_end = (py[ir] + 7) >> 4;
+            } while (r_end <= y);
+            r = edge(px, py, from, ir, y), r.x -= left;
+        }
+        int stop = l_end < r_end ? l_end : r_end;
+        if (stop > end) stop = end;
+        for (; y < stop; y++, out++) {
+            int a = l.x >> 16, b = r.x >> 16;
+            l.x += l.dx, r.x += r.dx;
+            if (a < 0) a = 0;
+            if (b > width) b = width;
+            if (a >= b) a = b = 0;
+            out->a = (uint8_t)a, out->b = (uint8_t)b;
+        }
     }
-
-static HOT void draw_shade(core_t* k, const shade_t* t, int tx0, int ty0) {
-    ROWS(t, memset(k->mask + (y - ty0) * TILE_W + xs - tx0, 1, (size_t)(xe - xs));)
+    *n = end - ty0 - first;
+    return first;
 }
 
-// three fields of 10 bits, 5.4 and one for too much, to RGB565
-INLINE uint16_t to565(uint32_t s) {
-    const uint32_t over = s & 0x20080200u;
-    if (__builtin_expect(over != 0, 0)) s |= over - (over >> 9);
-    return (uint16_t)(((s >> 13) & 0xF800) | ((s >> 8) & 0x07E0) | ((s >> 4) & 0x1F));
+static HOT void draw_shade(core_t* k, const shade_t* t, int tx0, int ty0) {
+    row_t    rows[TILE_H];
+    int      n;
+    uint8_t* to = k->mask + rows_of(t->x, t->y, t->flags & F_QUAD, tx0, ty0, rows, &n) * TILE_W;
+    for (int i = 0; i < n; i++, to += TILE_W)
+        for (int x = rows[i].a; x < rows[i].b; x++) to[x] = 1;
+}
+
+// Night times a, fire times b (sixteenths, together at most 31) and the
+// dither, to RGB565
+INLINE uint16_t lit(uint32_t texel, uint32_t a, uint32_t b, uint32_t d) {
+    uint32_t       s    = (texel & NIGHT) * a + ((texel >> 5) & FIRE) * b + d;
+    const uint32_t over = s & OVER;
+    if (__builtin_expect(over != 0, 0)) s |= over - (over >> 5);
+    s = (s >> 4) & NIGHT;
+    return (uint16_t)(s | s >> 16);
 }
 
 typedef struct {  // a texture's level
@@ -1084,13 +1102,11 @@ INLINE int span(const int kind, int32_t* zp, uint16_t* cp, const uint8_t* mp, co
                     z += dz, cp++, q++, drawn--;
                     continue;
                 }
-                uint32_t s = q->d;
                 if (kind == K_TUFT) {
-                    s += (a & FIELDS) * (uint32_t)ln + ((a >> 5) & FIELDS) * (uint32_t)lf;
+                    *cp++ = lit(a, (uint32_t)ln, (uint32_t)lf, q->d);
                 } else {
-                    s += (a & FIELDS) * q->ka + ((a >> 5) & FIELDS) * (kind == K_GROUND && *mp ? q->dark : q->kb);
+                    *cp++ = lit(a, q->ka, kind == K_GROUND && *mp ? q->dark : q->kb, q->d);
                 }
-                *cp++ = to565(s);
                 q++;
             }
             if (kind == K_GROUND) mp++;
@@ -1113,36 +1129,44 @@ INLINE void fill(core_t* k, const tri_t* t, int tx0, int ty0, const int kind, co
     const int32_t n0 = kind == K_ACTOR || kind == K_SMALL ? t->a.l[0] : t->ka, f0 = kind == K_ACTOR || kind == K_SMALL ? t->a.l[3] : t->kb;
     level_t       lev = level_of(tex, t->level);
     if (kind == K_WATER) k->water = 1;
-    // a tile's row y is at (y - ty0) * TILE_W
-    int32_t* const  zt = k->depth - ty0 * TILE_W - tx0;
-    uint16_t* const ct = k->colour - ty0 * TILE_W - tx0;
-    uint8_t* const  mt = k->mask - ty0 * TILE_W - tx0;
+    row_t     rows[TILE_H];
+    int       n;
+    const int first = rows_of(t->x, t->y, t->flags & F_QUAD, tx0, ty0, rows, &n);
+    // the planes at the tile's left edge, in the first row
+    const int   dx = tx0 - ax, dy = ty0 + first - ay;
+    int32_t*    zp = k->depth + first * TILE_W;
+    uint16_t*   cp = k->colour + first * TILE_W;
+    const uint8_t* mp = k->mask + first * TILE_W;
+    int32_t     z = z0 + dz * dx + zy * dy, ln = n0 + dn * dx + ny * dy, lf = f0 + df * dx + fy * dy;
+    const row_t* row = rows;
     if (!persp) {
         const int     act = kind == K_ACTOR || kind == K_SMALL;
-        const int32_t u0 = act ? t->a.u : t->i.u, ux = act ? t->a.ux * 256 : t->i.ux, uy = act ? t->a.uy * 256 : t->i.uy;
-        const int32_t v0 = act ? t->a.v : t->i.v, vx = act ? t->a.vx * 256 : t->i.vx, vy = act ? t->a.vy * 256 : t->i.vy;
-        ROWS(t, {
-            const int     dx = xs - ax, dy = y - ay, at = y * TILE_W + xs;
-            const int32_t z = z0 + dz * dx + zy * dy;
+        const int32_t ux = act ? t->a.ux * 256 : t->i.ux, uy = act ? t->a.uy * 256 : t->i.uy;
+        const int32_t vx = act ? t->a.vx * 256 : t->i.vx, vy = act ? t->a.vy * 256 : t->i.vy;
+        int32_t       u = (act ? t->a.u : t->i.u) + ux * dx + uy * dy, v = (act ? t->a.v : t->i.v) + vx * dx + vy * dy;
+        for (int y = first; n > 0; n--, y++, row++, zp += TILE_W, cp += TILE_W, mp += TILE_W, z += zy, u += uy, v += vy, ln += ny, lf += fy) {
+            const int a = row->a, w = row->b - a;
+            if (w <= 0) continue;
             if (kind == K_WATER) {
-                int32_t zz = z;
-                for (int i = 0; i < xe - xs; i++, zz += dz)
-                    if (zz > zt[at + i]) zt[at + i] = zz, ct[at + i] = WATER_KEY, drawn++;
+                int32_t zz = z + dz * a;
+                for (int i = a; i < a + w; i++, zz += dz)
+                    if (zz > zp[i]) zp[i] = zz, cp[i] = WATER_KEY, drawn++;
             } else {
-                drawn += span(kind, zt + at, ct + at, mt + at, S.dots[y & 3] + (xs & 3), xe - xs, z, dz, u0 + ux * dx + uy * dy, ux, v0 + vx * dx + vy * dy, vx, lev,
-                              n0 + dn * dx + ny * dy, dn, f0 + df * dx + fy * dy, df);
+                drawn += span(kind, zp + a, cp + a, mp + a, S.dots[y & 3] + (a & 3), w, z + dz * a, dz, u + ux * a, ux, v + vx * a, vx, lev, ln + dn * a, dn, lf + df * a, df);
             }
-        })
+        }
     } else {
-        const float ux = t->f.ux, vx = t->f.vx, wx = dz * (1 / DEPTH), rho = t->rho * 1.15f;
-        ROWS(t, {
-            const int   dx = xs - ax, dy = y - ay;
-            int32_t     z = z0 + dz * dx + zy * dy;
-            float       iw = z0 * (1 / DEPTH) + wx * dx + zy * (1 / DEPTH) * dy, uu = t->f.u + ux * dx + t->f.uy * dy, vv = t->f.v + vx * dx + t->f.vy * dy;
-            float       w = 65536.0f / iw;
-            int32_t     u = (int32_t)(uu * w), v = (int32_t)(vv * w);
-            for (int x = xs; x < xe;) {
-                const int run = xe - x > 16 ? 16 : xe - x, at = y * TILE_W + x;
+        const float ux = t->f.ux, vx = t->f.vx, wx = dz * (1 / DEPTH), rho = t->rho * LEVEL_BIAS;
+        float       iw0 = z0 * (1 / DEPTH) + wx * dx + zy * (1 / DEPTH) * dy, uu0 = t->f.u + ux * dx + t->f.uy * dy, vv0 = t->f.v + vx * dx + t->f.vy * dy;
+        for (int y = first; n > 0; n--, y++, row++, zp += TILE_W, cp += TILE_W, mp += TILE_W, z += zy, iw0 += zy * (1 / DEPTH), uu0 += t->f.uy, vv0 += t->f.vy) {
+            int       x   = row->a;
+            const int end = row->b;
+            if (x >= end) continue;
+            float   iw = iw0 + wx * x, uu = uu0 + ux * x, vv = vv0 + vx * x;
+            float   w = 65536.0f / iw;
+            int32_t u = (int32_t)(uu * w), v = (int32_t)(vv * w);
+            while (x < end) {
+                const int run = end - x > 16 ? 16 : end - x;
                 int       L   = t->level;
                 if (kind != K_SKY) {
                     union {
@@ -1157,10 +1181,10 @@ INLINE void fill(core_t* k, const tri_t* t, int tx0, int ty0, const int kind, co
                 w                 = 65536.0f / iw;
                 const int32_t u1 = (int32_t)(uu * w), v1 = (int32_t)(vv * w);
                 const int32_t du = run == 16 ? (u1 - u) >> 4 : (u1 - u) / run, dv = run == 16 ? (v1 - v) >> 4 : (v1 - v) / run;
-                drawn += span(kind, zt + at, ct + at, mt + at, S.dots[y & 3] + (x & 3), run, z, dz, u >> L, du >> L, v >> L, dv >> L, lev, n0, 0, f0, 0);
-                u = u1, v = v1, x += run, z += dz * run;
+                drawn += span(kind, zp + x, cp + x, mp + x, S.dots[y & 3] + (x & 3), run, z + dz * x, dz, u >> L, du >> L, v >> L, dv >> L, lev, n0, 0, f0, 0);
+                u = u1, v = v1, x += run;
             }
-        })
+        }
     }
     k->pixels += (uint32_t)drawn;
     k->triangles++;
