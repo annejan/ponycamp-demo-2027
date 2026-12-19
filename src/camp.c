@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "crew.h"
+#include "meter.h"
 #include "moves.h"
 #include "overlay.h"
 #include "render.h"
@@ -48,22 +49,23 @@ const char* camp_error(void) {
 
 static struct {
     int            ready;
-    render_tex_t   tex[MAX_TEX];
-    render_chunk_t chunk[MAX_CHUNK];
-    render_card_t* card;        // MAX_CARD
+    stage_tex_t   tex[MAX_TEX];
+    stage_chunk_t chunk[MAX_CHUNK];
+    stage_card_t* card;        // MAX_CARD
     float          bulb[MAX_BULB][4];
     float          lantern[MAX_LANTERN][3];
     int            ntex, nchunk, ncard, nbulb, nlantern;
     // the same surfaces in another light: the set's own, the dark, the dawn
     struct {
         int          ready;
-        render_tex_t tex[MAX_TEX];
+        stage_tex_t tex[MAX_TEX];
         const float* k;  // 6 for each card
     } mood[3];
     float (*own_k)[6];          // MAX_CARD
     float ground[41][41];
-    int   now;
+    int   now, lit;  // the mood; 1 + the mood the actors' texture is made for
 } C;
+static stage_actor_t* const* frame_actors;
 static ov_image_t* logo;
 
 static uint32_t u32(const uint8_t* p) {
@@ -77,13 +79,13 @@ static int fail(const char* why) {
     return -1;
 }
 
-static int load_textures(render_tex_t* out, int n, const uint8_t* b, const uint8_t* p, size_t size) {
+static int load_textures(stage_tex_t* out, int n, const uint8_t* b, const uint8_t* p, size_t size) {
     for (int i = 0; i < n; i++, p += 40) {
-        render_tex_t* t = &out[i];
+        stage_tex_t* t = &out[i];
         memset(t, 0, sizeof(*t));
         t->w = (uint16_t)u32(p), t->h = (uint16_t)u32(p + 4), t->levels = (uint8_t)u32(p + 8);
         const uint32_t bytes = u32(p + 12) / 8;
-        if (t->levels > RENDER_LEVELS) return fail("too many levels");
+        if (t->levels > STAGE_LEVELS) return fail("too many levels");
         for (int l = 0; l < t->levels; l++) {
             const uint32_t at = u32(p + 16 + l * 4);
             if (at != 0 && at + (size_t)(t->w >> l) * (t->h >> l) * bytes > size) return fail("a texture is cut off");
@@ -99,7 +101,7 @@ static int load_set(const uint8_t* b, size_t size) {
     C.card  = big_alloc(MAX_CARD * sizeof(C.card[0]));
     C.own_k = big_alloc(MAX_CARD * sizeof(C.own_k[0]));
     if (C.card == NULL || C.own_k == NULL) return fail("no memory");
-    if (size < 24 || memcmp(b, "PCS1", 4) != 0) return fail("not a PCS1 file");
+    if (size < 24 || memcmp(b, "PCS2", 4) != 0) return fail("not a PCS2 file");
     C.ntex = (int)u32(b + 4), C.nchunk = (int)u32(b + 8), C.ncard = (int)u32(b + 12), C.nbulb = (int)u32(b + 16);
     C.nlantern = (int)u32(b + 20);
     if ((unsigned)C.ntex > MAX_TEX || (unsigned)C.nchunk > MAX_CHUNK || (unsigned)C.ncard > MAX_CARD || (unsigned)C.nbulb > MAX_BULB ||
@@ -111,7 +113,7 @@ static int load_set(const uint8_t* b, size_t size) {
     if (load_textures(C.tex, C.ntex, b, p, size) != 0) return -1;
     p += C.ntex * 40;
     for (int i = 0; i < C.nchunk; i++, p += 48) {
-        render_chunk_t* c = &C.chunk[i];
+        stage_chunk_t* c = &C.chunk[i];
         const uint32_t  v = u32(p), t = u32(p + 4), nv = u32(p + 8), nt = u32(p + 12), tex = u32(p + 16);
         if (v + (size_t)nv * 20 > size || t + (size_t)nt * 6 > size || tex >= (uint32_t)C.ntex) return fail("a chunk is cut off");
         c->verts = (const float*)(b + v), c->tris = (const uint16_t*)(b + t);
@@ -137,7 +139,7 @@ int camp_load(int what, uint8_t* b, size_t size) {
     if (!C.ready && what != CAMP_LOGO) return fail("the set comes first");
     if (what == CAMP_CREW) return crew_load(b, size) == 0 ? 0 : fail(crew_error());
     if (what == CAMP_LOGO) return (logo = overlay_image_load(b, (uint32_t)size)) != NULL ? 0 : fail("not an image");
-    if (size < 12 || memcmp(b, "PCA1", 4) != 0) return fail("not a PCA1 file");
+    if (size < 12 || memcmp(b, "PCA2", 4) != 0) return fail("not a PCA2 file");
     if ((int)u32(b + 4) != C.ntex || (int)u32(b + 8) != C.ncard) return fail("made for another set.bin");
     if (12 + (size_t)C.ntex * 40 + (size_t)C.ncard * 24 > size) return fail("cut off");
     const int m = what == CAMP_DARK ? 1 : 2;
@@ -160,6 +162,9 @@ static void set_mood(int m) {
 
 // ---------------------------------------------------------------- small maths
 
+static float maxf(float a, float b) {  // fmaxf is a call into the library
+    return a > b ? a : b;
+}
 static float clampf(float v, float lo, float hi) {
     return v < lo ? lo : v > hi ? hi : v;
 }
@@ -615,7 +620,7 @@ static void state(float t) {
     N.b = song_beat(t);
     // a spark, a small flame, and up
     N.fire = 0.16f * smooth(T_SPARK, T_SPARK + 0.5f, t) + 0.26f * smooth(T_SPARK + 3, T_FIRE - 4, t) + 0.62f * smooth(T_FIRE, T_FIRE + 0.4f, t) +
-             0.35f * smooth(T_FIRE, T_FIRE + 0.1f, t) * expf(-fmaxf(0, t - T_FIRE) * 2.2f);
+             0.35f * smooth(T_FIRE, T_FIRE + 0.1f, t) * expf(-maxf(0, t - T_FIRE) * 2.2f);
     if (t >= T_CUT) N.fire = mixf(1.0f, 0.30f, smooth(T_CUT, T_CUT + 0.5f, t)) + 0.22f * smooth(T_STOMP, T_HUSH, t);
     if (t >= T_BACK) N.fire = 1.0f + 0.45f * expf(-(t - T_BACK) * 1.8f);
     if (t >= T_OUTRO) N.fire = mixf(1.0f, 0.12f, smooth(T_OUTRO, T_DAWN - 2, t));
@@ -642,16 +647,13 @@ int camp_dark_done(uint32_t t_ms) {
     return 1;
 }
 
-static void nothing_behind(uint16_t* buf, int stride, int x0, int y0, int w, int h) {
-    (void)x0, (void)y0;
-    for (int y = 0; y < h; y++) memset(buf + y * stride, 0, (size_t)w * 2);  // the sky covers it all
-}
 
 static uint64_t (*clock_us)(void);
 static uint32_t setup_us;
 
 void camp_render(uint16_t* fb, uint32_t t_ms) {
     const uint64_t t0 = clock_us != NULL ? clock_us() : 0;
+    meter_lap(M_NONE);
     static int init;
     if (!init) {
         flame_init();
@@ -667,23 +669,20 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
 
     float     pos[3], at[3];
     const int focal = camera(t, pos, at);
-    pos[1] = fmaxf(pos[1] + ground(pos[0], pos[2]) * 0.5f, ground(pos[0], pos[2]) + 0.16f);
+    pos[1] = maxf(pos[1] + ground(pos[0], pos[2]) * 0.5f, ground(pos[0], pos[2]) + 0.16f);
 #ifndef ESP_PLATFORM
     const char* look = getenv("CAMP_LOOK");  // x,y,z,x,y,z: a camera by hand
     if (look) sscanf(look, "%f,%f,%f,%f,%f,%f", &pos[0], &pos[1], &pos[2], &at[0], &at[1], &at[2]);
 #endif
     memcpy(N.eye, pos, sizeof(N.eye));
     const float  dx = at[0] - pos[0], dy = at[1] - pos[1] - 0.012f * thud, dz = at[2] - pos[2];
-    render_cam_t cam = {{(int32_t)lroundf(pos[0] * 512), (int32_t)lroundf(pos[1] * 512), (int32_t)lroundf(pos[2] * 512)},
-                        {atan2f(dy, sqrtf(dx * dx + dz * dz)) * 512 / (2 * PI), -atan2f(dx, dz) * 512 / (2 * PI), 0},
-                        focal};
-    render_camera(&cam);
-    render_set_background(nothing_behind);
+    const stage_cam_t cam = {.pos = {pos[0], pos[1], pos[2]}, .yaw = atan2f(dx, dz), .pitch = atan2f(dy, sqrtf(dx * dx + dz * dz)), .focal = focal / 512.0f};
 
     // The fire breathes: slow and quick flicker, and a push on the beat
     const float heat  = 1.0f + 0.10f * kick;
     const float flick = N.fire * heat * (0.92f + 0.08f * sinf(t * 11.0f) + 0.06f * sinf(t * 6.3f + 1) + 0.05f * sinf(t * 23.0f)) + 0.05f * N.glow;
     np                = 0;
+    meter_lap(M_SCENE);
     lights(t, kick, beat);
     sparks_and_smoke(t);
     part(0, 0.75f, 0, 1.5f, rgbf(1.0f, 0.42f, 0.10f), 0.30f * flick * N.fade);  // the glow in the air round it
@@ -693,10 +692,12 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
         else fireflies(t, 0, -0.8f, 4.2f, 3.2f);
     }
 
-    crew_begin(pos);
+    meter_lap(M_LIGHTS);
+    crew_begin();
     people(t, N.b);
     pony(t, N.b);
     others(t, N.b);
+    meter_lap(M_CREW);
     if (t >= T_CUT && t < T_CUT + 0.8f) {  // sparks out of the cable
         const float age = t - T_CUT;
         for (int i = 0; i < 60; i++) {
@@ -716,13 +717,21 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
         }
     }
 
-    // The grass leans with the wind
+    // The grass leans with the wind: two waves, from a table
+    static int8_t wave[256];
+    if (wave[64] == 0)
+        for (int i = 0; i < 256; i++) wave[i] = (int8_t)(127 * sinf(i * 2 * PI / 256));
+    const float per = 256 / (2 * PI);
+    const int   w1 = (int)(t * 1.6f * per), w2 = (int)(t * 4.1f * per);
     for (int i = 0; i < C.ncard; i++) {
-        render_card_t* q = &C.card[i];
-        q->lean          = q->h * (0.10f * sinf(t * 1.6f + q->pos[0] * 0.7f + q->pos[2] * 0.4f) + 0.05f * sinf(t * 4.1f + q->pos[0] * 3.0f));
+        stage_card_t* q = &C.card[i];
+        const int     a = w1 + (int)((q->pos[0] * 0.7f + q->pos[2] * 0.4f) * per), b = w2 + (int)(q->pos[0] * 3.0f * per);
+        q->lean         = q->h * (wave[a & 255] * (0.10f / 127) + wave[b & 255] * (0.05f / 127));
     }
-
-    render_set_t set = {
+    meter_lap(M_GRASS);
+    stage_set_t set = {
+        .tex         = C.tex,
+        .ntex        = C.ntex,
         .chunks      = C.chunk,
         .nchunks     = C.nchunk,
         .card_tex    = &C.tex[C.ntex - 1],
@@ -739,29 +748,30 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
         set.kb[k]  = N.fade * flick * (1 + 0.15f * thud);
         set.sky[k] = N.fade;
     }
-    render_set_set(&set);
-    render_glow_t glow = {{0, 0.10f, 0}, {1.25f * (0.35f + 0.65f * clampf(N.fire, 0, 1)), 1.95f * heat * N.fire + 0.1f}, FW, FH, flame_px};
+    stage_glow_t glow = {{0, 0.10f, 0}, {1.25f * (0.35f + 0.65f * clampf(N.fire, 0, 1)), 1.95f * heat * N.fire + 0.1f}, FW, FH, flame_px};
     if (N.fire > 0.08f) {
         flame_frame(t, (0.75f + 0.25f * clampf(N.fire, 0, 1)) * heat * N.fade);
-        render_set_glow(&glow);
     }
-    render_set_particles(parts, np);
 
-    // What moves is lit here: the sky, the moon or the sun, the lamps, the fire
-    static const float ambient[3][3] = {{0.30f, 0.30f, 0.36f}, {0.13f, 0.17f, 0.27f}, {0.52f, 0.44f, 0.46f}};
-    static const float sun[3][3]     = {{0.30f, 0.33f, 0.44f}, {0.50f, 0.60f, 0.82f}, {0.62f, 0.43f, 0.28f}};
-    static const float dir[3][3]     = {{0.28f, 0.43f, 0.85f}, {0.28f, 0.43f, 0.85f}, {0.83f, 0.31f, -0.46f}};
-    render_light_t     light         = {.fire_pos = {0, 0.75f, 0}, .fire_radius = 8.5f};
-    for (int k = 0; k < 3; k++) {
-        light.sun_dir[k] = dir[C.now][k];
-        light.ambient[k] = ambient[C.now][k] * N.fade * (1 + zap);
-        light.sun[k]     = sun[C.now][k] * N.fade;
+    meter_lap(M_FLAME);
+    // What moves is lit here: the sky, the moon or the sun, the lamps, the
+    // fire. The colours are in its texture, for each mood anew.
+    static const float night[3][3] = {{0.91f, 0.95f, 1.21f}, {0.67f, 0.82f, 1.16f}, {1.14f, 0.87f, 0.74f}};
+    static const float ambient[3] = {0.31f, 0.21f, 0.50f}, sun[3] = {0.35f, 0.73f, 0.50f};
+    static const float dir[3][3]  = {{0.28f, 0.43f, 0.85f}, {0.28f, 0.43f, 0.85f}, {0.83f, 0.31f, -0.46f}};
+    static const float fire[3]    = {1.35f, 0.79f, 0.32f};
+    if (C.lit != C.now + 1) {
+        C.lit = C.now + 1;
+        stage_actor_texture(crew_texture(), night[C.now], fire);
     }
-    light.fire[0] = 1.75f * flick * N.fade, light.fire[1] = 1.02f * flick * N.fade, light.fire[2] = 0.42f * flick * N.fade;
-    const render_obj_t* objs;
-    const int           n = crew_objects(&objs);
-    setup_us              = clock_us != NULL ? (uint32_t)(clock_us() - t0) : 0;
-    render_frame(fb, objs, n, &light);
+    const int     nactors = crew_actors(&frame_actors);
+    stage_frame_t f       = {
+              .cam = cam, .set = &set, .glow = N.fire > 0.08f ? &glow : NULL, .parts = parts, .nparts = np, .actors = frame_actors, .nactors = nactors,
+              .light = {.ambient = ambient[C.now] * N.fade * (1 + zap), .fire_pos = {0, 0.75f, 0}, .fire = 1.30f * flick * N.fade, .fire_radius = 8.5f},
+    };
+    for (int k = 0; k < 3; k++) f.light.sun[k] = dir[C.now][k] * sun[C.now] * N.fade;
+    setup_us = clock_us != NULL ? (uint32_t)(clock_us() - t0) : 0;
+    stage_draw(fb, &f);
 }
 
 void camp_set_clock(uint64_t (*now_us)(void)) {

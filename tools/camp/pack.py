@@ -54,10 +54,15 @@ def q565(c):
     return v[..., 0] << 11 | v[..., 1] << 5 | v[..., 2]
 
 
-def blocks(a):
-    """Rows of texels to blocks of 4x4."""
-    h, w = a.shape
-    return a.reshape(h // 4, 4, w // 4, 4).transpose(0, 2, 1, 3).reshape(-1)
+def texels(night, fire):
+    """Two RGB pictures 0..1 in 32 bits: 5 bits a colour, dithered by noise, with
+    5 bits of room above each (the other picture's): src/stage.c lights three
+    colours with one multiplication."""
+    def five(c):
+        v = np.floor(c * 31 + rng.random(c.shape, np.float32)).astype(np.uint32)
+        v = np.minimum(v, 31)
+        return v[..., 2] | v[..., 1] << 10 | v[..., 0] << 20
+    return five(night) | five(fire) << 5
 
 
 textures, blob = [], bytearray()
@@ -90,12 +95,12 @@ def texture(night, fire=None, alpha=None, levels=4, first=0, e=None):
         else:
             cn, cf = n, f
         if fire is None:
-            off.append(put(blocks(q565(np.clip(cn, 0, 1))).astype("<u2").tobytes()))
+            off.append(put(q565(np.clip(cn, 0, 1)).astype("<u2").tobytes()))
         else:
-            t = q565(show(cn, e or NIGHT)) | q565(show(cf, FIRE)) << 16
+            t = texels(show(cn, e or NIGHT), show(cf, FIRE))
             if a is not None:
                 t = np.where(a[..., 0] > (0.42 if l == 0 else 0.36), np.maximum(t, 1), 0)
-            off.append(put(blocks(t).astype("<u4").tobytes()))
+            off.append(put(t.astype("<u4").tobytes()))
         if l + 1 < levels:
             n = half(n)
             f = None if f is None else half(f)
@@ -333,7 +338,7 @@ def tex_head(w_, h_, l, bits, off, base):
     return struct.pack("<4I6I", w_, h_, l, bits, *[0 if o is None else o + base for o in off], *([0] * (6 - len(off))))
 
 
-head = struct.pack("<4s5I", b"PCS1", len(textures), len(chunks), len(cards), len(G["bulbs"]), len(G["lanterns"]))
+head = struct.pack("<4s5I", b"PCS2", len(textures), len(chunks), len(cards), len(G["bulbs"]), len(G["lanterns"]))
 body = bytearray()
 n_head = len(head) + len(textures) * 40 + len(chunks) * 48 + len(cards) * 64 + len(G["bulbs"]) * 16 + len(G["lanterns"]) * 12 + 41 * 41 * 4
 base = (n_head + 63) // 64 * 64
@@ -376,7 +381,7 @@ def pack_alt(name, light, e):
     textures.append((0, 0, 0, 0, []))
     n_head = 12 + len(textures) * 40 + len(cards) * 24
     base = (n_head + 63) // 64 * 64
-    out = struct.pack("<4s2I", b"PCA1", len(textures), len(cards))
+    out = struct.pack("<4s2I", b"PCA2", len(textures), len(cards))
     for w_, h_, l, bits, off in textures:
         out += tex_head(w_, h_, l, bits, off, base)
     for q in cards:

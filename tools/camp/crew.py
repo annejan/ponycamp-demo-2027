@@ -168,6 +168,8 @@ class Body:
         where the ring's rx points. u 0.5 is at the front (+z) of an upright tube."""
         segs = max(4, int(round(segs * self.q)))
         cap = max(1, int(round(cap * self.q))) if cap else 0
+        if self.q < 0.4:
+            segs, cap = 3 if self.q < 0.25 else 4 if cap else 5, 0
         P = np.array([q[:3] for q in path], np.float32)
         RX = np.array([q[3] for q in path], np.float32)
         RY = np.array([q[4] if len(q) > 4 else q[3] for q in path], np.float32)
@@ -206,7 +208,8 @@ class Body:
             for j in range(segs + 1):
                 a = 2 * np.pi * j / segs + np.pi  # from the back round
                 vs.append(p + s * rx * np.sin(a) + f * ry * np.cos(a))
-                uv.append((x0 + 0.5 + (cw - 1) * j / segs, y0 + 0.5 + (ch - 1) * (1 - L[i])))
+                # two texels in from the cell's edge: the small levels and the dither read past it
+                uv.append((x0 + 2 + (cw - 4) * j / segs, y0 + 2 + (ch - 4) * (1 - L[i])))
         vs = np.array(vs, np.float32)
         tri = []
         m = segs + 1
@@ -244,7 +247,9 @@ class Body:
 
     def ball(self, bone, p, r, cellname, segs=8, rings=5, axis=(0, 1, 0), side=(1, 0, 0)):
         """An ellipsoid: r = (rx, along the axis, rz)."""
-        rings = max(4, int(round((rings + 1) * self.q)))
+        if self.q < 0.25 and max(r) < 0.045:
+            return  # too small for a shadow
+        rings = max(3 if self.q < 0.25 else 4, int(round((rings + 1) * self.q)))
         ax = np.array(axis, np.float32) / np.linalg.norm(axis)
         path = []
         for i in range(rings):
@@ -252,7 +257,7 @@ class Body:
             q = np.array(p) - ax * r[1] * np.cos(a)
             path.append((*q, r[0] * np.sin(a), r[2] * np.sin(a)))
         s = self.q
-        self.q = max(s, 0.75) if len(path) else s
+        self.q = max(s, 0.75) if s > 0.4 else s
         self.tube(bone, path, cellname, segs, 0, side=side)
         self.q = s
 
@@ -493,17 +498,21 @@ t = np.floor(TEX * np.array([31, 63, 31]) + .5).astype(np.uint16)
 tex_at = put((t[..., 0] << 11 | t[..., 1] << 5 | t[..., 2]).astype("<u2").tobytes())
 heads = []
 for name, fn in makers:
-    for suffix, q in (("", 1.0), ("#", 0.5)):
+    for suffix, q in (("", 1.0), ("#", 0.5), ("##", 0.3), ("sh", 0.2)):  # the last one only throws the shadow
         b = fn(q)
         v, n, bi, uv, tr = b.done()
+        if suffix == "sh":  # a shadow needs places only: one vertex for each
+            _, at, back = np.unique(np.column_stack([bi, np.round(v, 3)]), axis=0, return_index=True, return_inverse=True)
+            v, n, bi, uv, tr = v[at], n[at], bi[at], uv[at], back.reshape(-1)[tr]
+            tr = tr[(tr[:, 0] != tr[:, 1]) & (tr[:, 1] != tr[:, 2]) & (tr[:, 0] != tr[:, 2])]
         bones = b"".join(struct.pack("<i3f", p, *o) for p, o in b.bones)
         rec = np.zeros(len(v), np.dtype([("p", "<f4", 3), ("n", "i1", 3), ("b", "u1"), ("uv", "<u2", 2)]))
         rec["p"], rec["n"], rec["b"], rec["uv"] = v, np.round(n * 127), bi, np.clip(np.floor(uv), 0, 511)
         heads.append((name + suffix, len(b.bones), len(v), len(tr), put(bones), put(rec.tobytes()), put(tr[:, ::-1].astype("<u2").tobytes())))
-        if suffix == "" or name in ("ann", "pony"):
+        if suffix != "#" or name in ("ann", "pony"):
             print(f"{name + suffix}: {len(v)} vertices, {len(tr)} triangles, {len(b.bones)} bones")
 base = (20 + len(heads) * 36 + 63) // 64 * 64
-out = struct.pack("<4s4I", b"PCC1", len(heads), W, H, tex_at + base)
+out = struct.pack("<4s4I", b"PCC2", len(heads), W, H, tex_at + base)
 for h in heads:
     out += struct.pack("<12s6I", h[0].encode(), *h[1:4], *[q + base for q in h[4:]])
 out += bytes(base - len(out)) + bytes(blob)

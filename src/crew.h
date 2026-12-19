@@ -10,9 +10,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "render.h"
+#include "stage.h"
 
-#define CREW_BONES 18
+#define CREW_BONES STAGE_BONES
 
 enum { ANN, BOB, CAS, DEE, ELI, FOX, GUS, HAL, PONY, BROWN, PATCH, GOAT, PEACOCK, POWER, CABLE, CABLE2, CREW_COUNT };
 #define PEOPLE 8
@@ -35,13 +35,15 @@ int         crew_load(uint8_t* blob, size_t size);
 const char* crew_error(void);
 int         crew_ready(void);
 
-// A new frame: forget everybody, the camera is at `eye`
-void crew_begin(const float eye[3]);
+// A new frame: forget everybody
+void crew_begin(void);
 // Puts `who` at x, z on height y, turned `yaw` radians (0: to the north),
 // in this pose. Each may stand there once.
 void crew_add(int who, float x, float y, float z, float yaw, const pose_t* p);
-// All who were added, for render_frame
-int crew_objects(const render_obj_t** objs);
+// All who were added, for stage_draw
+int crew_actors(stage_actor_t* const** actors);
+// Their colours, for stage_actor_texture
+const uint16_t* crew_texture(void);
 // Where a point of a bone is now, in the world
 void crew_point(int who, int bone, const float local[3], float out[3]);
 

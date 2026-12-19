@@ -28,9 +28,11 @@
 #include "bsp/storage.h"
 #include "camp.h"
 #include "demo.h"
+#include "meter.h"
 #include "music.h"
 #include "ppa_overlay.h"
 #include "render.h"
+#include "stage.h"
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -59,6 +61,19 @@ static bool         story;
 // One pass, and its pictures: the story's or the show's
 static uint32_t length_ms(void) {
     return story ? camp_length_ms() : demo_length_ms();
+}
+// Where the renderer's time went: the story has its own (src/stage.c)
+static render_stats_t core_stats(int c) {
+    return story ? stage_stats(c) : render_stats(c);
+}
+static uint32_t core_us(int c) {
+    return story ? stage_core_us(c) : render_band_us(c);
+}
+static uint32_t pixels_drawn(void) {
+    return story ? stage_pixels() : render_pixels_drawn();
+}
+static uint32_t triangles_drawn(void) {
+    return story ? stage_triangles() : render_triangles_drawn();
 }
 static void draw(uint16_t* pic, uint32_t t_ms) {
     if (story) {
@@ -158,7 +173,10 @@ static void load_progress(size_t n) {
 static bool story_load(void) {
     ESP_LOGI(TAG, "Before the story: PSRAM %u free, largest %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
-    render_set_limits(4900, 1500);
+    if (stage_init() != 0) {
+        ESP_LOGE(TAG, "The story's renderer has no memory");
+        return false;
+    }
     static const char* const names[CAMP_FILES] = {"set.bin", "dark.bin", NULL, "crew.bin", "defeest.ov"};
     static const int order[] = {CAMP_LOGO, CAMP_SET, CAMP_DARK, CAMP_CREW};
     reading = load_progress;
@@ -303,12 +321,12 @@ static void phase_line(phase_t* p) {
 #define ST_FRAMES 32
 static void stage_add(phase_t* p, uint32_t render_us, uint32_t t_ms, uint32_t scene_us) {
     for (int c = 0; c < 2; c++) {
-        const render_stats_t q = render_stats(c);
+        const render_stats_t q = core_stats(c);
         render_stats_t*      a = &p->st[c];
         a->vert_us += q.vert_us, a->tri_us += q.tri_us, a->bin_us += q.bin_us;
         a->bg_us += q.bg_us, a->raster_us += q.raster_us, a->part_us += q.part_us, a->copy_us += q.copy_us;
         a->verts += q.verts, a->tris += q.tris;
-        p->st_core[c] += render_band_us(c);
+        p->st_core[c] += core_us(c);
     }
     p->st_render += render_us;
     p->st_scene += scene_us;
@@ -336,8 +354,8 @@ static void stage_add(phase_t* p, uint32_t render_us, uint32_t t_ms, uint32_t sc
 static void phase_frame(phase_t* p, uint32_t render_us, uint32_t t_ms) {
     p->frames++;
     p->render_us += render_us;
-    p->pixels += render_pixels_drawn();
-    p->triangles += render_triangles_drawn();
+    p->pixels += pixels_drawn();
+    p->triangles += triangles_drawn();
     if (p->copies == 0) {
         const demo_stages_t st = story ? (demo_stages_t){.scene = camp_setup_us()} : demo_stages();
         p->sky += st.sky;
@@ -414,6 +432,18 @@ static uint32_t show_ms(int64_t start_us) {
     return (uint32_t)((esp_timer_get_time() - start_us) / 1000);
 }
 
+// What src/meter.h booked over n frames, a frame
+static void probe_meter(int n) {
+    for (int c = 0; c < 2; c++)
+        for (int i = 1; i < M_COUNT; i++) {
+            const meter_t* m = meter_of(c, i);
+            if (m->cycles / 1000 == 0) continue;
+            ESP_LOGI(TAG, "METER c%d %-15s %6.2f ms, %5lu k instructions, %6lu lines from L2, %6lu from PSRAM, %5lu of code", c, meter_name[i],
+                     meter_us(m->cycles) / 1000.0f / n, (unsigned long)(m->instructions / 1000 / n), (unsigned long)(m->l1 / n),
+                     (unsigned long)(m->l2 / n), (unsigned long)(m->code / n));
+        }
+}
+
 // Where the time of a frame goes: the show at 120 fixed moments, 0.1 s apart
 // from `start_s`, with the renderer's switches (RENDER_DEBUG_*), on two cores
 // and on one.
@@ -429,15 +459,19 @@ static void probe(uint16_t* pic, unsigned start_s) {
         {RENDER_DEBUG_NO_PIXEL, 1, "no pixel work"},
         {0, 0, "one core"},
     };
-    for (unsigned r = 0; r < sizeof(runs) / sizeof(runs[0]); r++) {
+    const unsigned nruns = story ? 1 : sizeof(runs) / sizeof(runs[0]);
+    for (unsigned r = 0; r < nruns; r++) {
         render_set_debug(runs[r].flags);
         render_set_worker(runs[r].two ? worker_start : NULL, runs[r].two ? worker_join : NULL);
+        meter_deep = story;
+        meter_reset();
         uint64_t total = 0, scene = 0, sky = 0, b0 = 0, b1 = 0, pixels = 0, tris = 0, rs[2][9] = {{0}};
         uint32_t worst = 0;
         const int n    = 120;
         for (int i = 0; i < n; i++) {
             const int64_t t0 = esp_timer_get_time();
-            draw(pic, start_s * 1000u + (uint32_t)i * 100);
+            // the story: moments from all of it, up to the morning (not loaded here)
+            draw(pic, story ? 2000u + (uint32_t)i * 1340 : start_s * 1000u + (uint32_t)i * 100);
             const uint32_t us = (uint32_t)(esp_timer_get_time() - t0);
             total += us;
             if (us > worst) worst = us;
@@ -449,16 +483,16 @@ static void probe(uint16_t* pic, unsigned start_s) {
             const demo_stages_t st = story ? (demo_stages_t){.scene = camp_setup_us()} : demo_stages();
             scene += st.scene;
             sky += st.sky;
-            b0 += render_band_us(0);
-            b1 += render_band_us(1);
+            b0 += core_us(0);
+            b1 += core_us(1);
             for (int c = 0; c < 2; c++) {
-                const render_stats_t q = render_stats(c);
+                const render_stats_t q = core_stats(c);
                 rs[c][0] += q.vert_us, rs[c][1] += q.tri_us, rs[c][2] += q.bin_us, rs[c][3] += q.bg_us;
                 rs[c][4] += q.raster_us, rs[c][5] += q.part_us, rs[c][6] += q.copy_us, rs[c][7] += q.verts;
                 rs[c][8] += q.tris;
             }
-            pixels += render_pixels_drawn();
-            tris += render_triangles_drawn();
+            pixels += pixels_drawn();
+            tris += triangles_drawn();
             if ((i & 15) == 15) vTaskDelay(1);
         }
         ESP_LOGI(TAG,
@@ -474,6 +508,7 @@ static void probe(uint16_t* pic, unsigned start_s) {
                      c, rs[c][0] / 1000.0f / n, rs[c][1] / 1000.0f / n, rs[c][2] / 1000.0f / n,
                      rs[c][3] / 1000.0f / n, rs[c][4] / 1000.0f / n, rs[c][5] / 1000.0f / n,
                      rs[c][6] / 1000.0f / n, (unsigned long long)(rs[c][7] / n), (unsigned long long)(rs[c][8] / n));
+        if (story) probe_meter(n);
         tpk_sdlog_flush();
     }
     render_set_debug(0);
@@ -574,10 +609,13 @@ void app_main(void) {
     }
     if (!story) bench_init(&scene);
     demo_set_clock(clock_us);
+    meter_start();
     render_set_clock(clock_us);
+    stage_set_clock(clock_us);
     camp_set_clock(clock_us);
     if (worker_init()) {
         render_set_worker(worker_start, worker_join);
+        stage_set_worker(worker_start, worker_join);
     } else {
         ESP_LOGW(TAG, "No render task on core 1: one core draws");
     }
@@ -747,7 +785,6 @@ void app_main(void) {
         phase_frame(&phase, render_us, t_ms);
         frame++;
         if (frame == 1) {
-            if (!render_ready()) ESP_LOGE(TAG, "The renderer has no memory: the pictures stay black");
             ESP_LOGI(TAG, "After the first frame: PSRAM %u free", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
             ESP_LOGI(TAG, "After the first frame: internal %u free, largest block %u",
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),

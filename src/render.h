@@ -21,7 +21,6 @@ typedef struct {
     int32_t            scale;   // 512 = as converted
     uint8_t            emissive;
     uint8_t            two_sided;
-    uint8_t            shadow;  // casts one on RENDER_GROUND (render_set_shadow)
 } render_obj_t;
 
 typedef struct {
@@ -77,66 +76,6 @@ void render_set_background(render_background_fn fn);
 #define RENDER_DEBUG_NO_LIGHT   2
 #define RENDER_DEBUG_NO_PIXEL   4
 void render_set_debug(int flags);
-// ---- The baked set (tools/camp): surfaces whose light Cycles worked out.
-// A texel holds two RGB565 pictures, one for each group of lights (the night
-// in the low half, the camp fire in the high half); a pixel is
-// night * ka + fire * kb. Texels lie in blocks of 4x4, so that a cache line
-// is a block and not a row. A texel of 0 is a hole (RENDER_CUTOUT).
-#define RENDER_LEVELS 6
-typedef struct {
-    uint16_t    w, h;  // level 0; w a power of two
-    uint8_t     levels;
-    uint8_t     first;  // the levels before it are not there
-    const void* level[RENDER_LEVELS];  // uint32_t, or uint16_t for RENDER_SKY
-} render_tex_t;
-
-enum { RENDER_OPAQUE, RENDER_GROUND, RENDER_CUTOUT, RENDER_SKY, RENDER_WATER };
-
-typedef struct {
-    const float*        verts;  // x, y, z in metres, u, v in texels
-    const uint16_t*     tris;
-    uint16_t            nv, nt;
-    float               sphere[4];  // metres
-    const render_tex_t* tex;
-    float               density;  // texels a metre, to choose the level
-    uint8_t             mode;
-    uint8_t             two_sided;
-} render_chunk_t;
-
-// A picture that stands on the ground and turns to the camera: grass, reeds
-typedef struct {
-    float pos[3];
-    float w, h, lean;  // metres; lean: how far the top is blown aside
-    float u0, v0, u1, v1;
-    float k[6];  // RGB for the night's half, RGB for the fire's
-} render_card_t;
-
-typedef struct {
-    const render_chunk_t* chunks;
-    int                   nchunks;
-    const render_tex_t*   card_tex;
-    const render_card_t*  cards;
-    int                   ncards;
-    float                 ka[3], kb[3];  // the two groups' light now, 1.0 = as baked
-    float                 sky[3];
-    // the fire's shadows: from this point on to the ground at y = 0; 0 none, 1 all
-    float                 shadow_from[3], shadow;
-    float                 water_t;  // seconds, for the ripples
-    float                 pond[3];  // its middle: what is nearer than this is not mirrored
-} render_set_t;
-// For the next render_frame only
-void render_set_set(const render_set_t* set);
-
-// A picture added to what is behind it, upright, turned to the camera: fire.
-// `w` x `h` RGB565, row 0 at the top.
-typedef struct {
-    float           pos[3];  // the middle of its foot
-    float           size[2];
-    int             w, h;
-    const uint16_t* px;
-} render_glow_t;
-void render_set_glow(const render_glow_t* g);
-
 // Where each core's time went in the last render_frame, in microseconds
 typedef struct {
     uint32_t vert_us, tri_us, bin_us;            // set-up: vertices, triangles, tiles
@@ -147,9 +86,5 @@ render_stats_t render_stats(int core);
 // Microseconds each core worked on the last render_frame (setup and tiles)
 uint32_t render_band_us(int band);
 void     render_set_clock(uint64_t (*now_us)(void));
-// Less memory, before the first picture: triangles for each core, vertices of a mesh
-void     render_set_limits(uint32_t tris, uint32_t verts);
-// 0: there was no memory for the buffers, and nothing is drawn
-int      render_ready(void);
 
 void render_set_worker(void (*start)(void (*fn)(void)), void (*join)(void));

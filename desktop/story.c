@@ -18,7 +18,8 @@
 #include "demo.h"
 #include "music.h"
 #include "overlay.h"
-#include "render.h"
+#include "meter.h"
+#include "stage.h"
 
 static uint8_t* read_file(const char* path, size_t* size) {
     FILE* f = fopen(path, "rb");
@@ -99,9 +100,9 @@ int main(int argc, char** argv) {
             if (i == CAMP_SET) return 1;
         }
     }
-    render_set_limits(4900, 1500);  // as on the badge
-    render_set_clock(clock_us);
-    render_set_worker(worker_start, worker_join);
+    if (stage_init() != 0) return 1;
+    stage_set_clock(clock_us);
+    stage_set_worker(worker_start, worker_join);
 
     if (shot != NULL) {
         picture(at);
@@ -114,7 +115,7 @@ int main(int argc, char** argv) {
             fwrite(rgb, 1, 3, f);
         }
         fclose(f);
-        printf("%u triangles, %u pixels drawn\n", (unsigned)render_triangles_drawn(), (unsigned)render_pixels_drawn());
+        printf("%u triangles, %u pixels drawn\n", (unsigned)stage_triangles(), (unsigned)stage_pixels());
         return 0;
     }
     if (to == 0) to = camp_length_ms();
@@ -127,6 +128,7 @@ int main(int argc, char** argv) {
         }
     }
     if (bench) {
+        meter_deep = 1;
         double   worst = 0, all = 0;
         uint32_t n = 0, worst_at = 0;
         uint64_t pix = 0, tris = 0;
@@ -135,14 +137,16 @@ int main(int argc, char** argv) {
             const uint64_t a = clock_us();
             camp_render(fb, t);
             const double ms = (clock_us() - a) / 1000.0;
-            all += ms, pix += render_pixels_drawn(), tris += render_triangles_drawn();
+            all += ms, pix += stage_pixels(), tris += stage_triangles();
             if (ms > worst) worst = ms, worst_at = t;
-            const render_stats_t a0 = render_stats(0), a1 = render_stats(1);
+            const render_stats_t a0 = stage_stats(0), a1 = stage_stats(1);
             if (a0.tris + a1.tris > most[0]) most[0] = a0.tris + a1.tris, most[1] = t;
             if (a0.verts + a1.verts > vmost) vmost = a0.verts + a1.verts;
         }
         printf("BENCH story: %.2f ms a frame, worst %.2f at %u ms, %llu triangles, %llu pixels\n", all / n, worst, (unsigned)worst_at,
                (unsigned long long)(tris / n), (unsigned long long)(pix / n));
+        for (int i = 1; i < M_COUNT; i++)
+            printf("  %-16s %7.3f %7.3f ms\n", meter_name[i], meter_us(meter_of(0, i)->cycles) / 1000.0 / n, meter_us(meter_of(1, i)->cycles) / 1000.0 / n);
         printf("BENCH story: at most %u triangles set up (%u ms), %u vertices\n", (unsigned)most[0], (unsigned)most[1], (unsigned)vmost);
         return 0;
     }

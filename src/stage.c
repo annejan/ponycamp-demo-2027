@@ -1,0 +1,1233 @@
+// SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+// SPDX-License-Identifier: MIT
+//
+// The story's renderer, made for the ESP32-P4: two cores at 360 MHz, 64-byte
+// cache lines, and PSRAM where a miss costs some 230 cycles. So:
+//
+//  - A triangle that is set up is one cache line, its corners in sixteenths
+//    of a pixel, and the tiles walk its edges with additions.
+//  - An actor's vertices go from the bone straight to the screen, and their
+//    lights are two numbers, how much night and how much fire.
+//  - A texel is 32 bits with both pictures in it, the one with the night's
+//    lamps and the one with the fire's light, 5 bits a colour with 5 bits of
+//    room above each. So one multiplication lights three colours, and a
+//    pixel is night * ka + fire * kb in two of them. All that is drawn has
+//    such texels, the actors too.
+//  - Small triangles (nearly all) have straight texture coordinates. The big
+//    ones get them right every 16 pixels.
+//  - Colour, depth and the fire's shadows of a tile are in internal RAM.
+//
+// Each picture: both cores take the work (an actor, a piece of the set, some
+// tufts of grass) near things first, and set up its triangles. Then they take
+// the 25 tiles one by one. Then the pond mirrors what stands above it.
+
+#include "stage.h"
+
+#include "meter.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef DEMO_W
+#define DEMO_W 400
+#define DEMO_H 240
+#endif
+
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#include "esp_heap_caps.h"
+#define HOT IRAM_ATTR
+static void* big_alloc(size_t n) {
+    return heap_caps_aligned_alloc(64, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+static void* fast_alloc(size_t n) {
+    return heap_caps_aligned_alloc(64, n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+#else
+#define HOT
+static void* big_alloc(size_t n) {
+    return aligned_alloc(64, (n + 63) & ~(size_t)63);
+}
+#define fast_alloc big_alloc
+#endif
+
+#define INLINE static inline __attribute__((always_inline))
+
+// Not fminf and fmaxf: the library's ask with a call whether a NaN signals
+INLINE float minf(float a, float b) {
+    return a < b ? a : b;
+}
+INLINE float maxf(float a, float b) {
+    return a > b ? a : b;
+}
+
+#define TILE_W    80
+#define TILE_H    48
+#define TILES_X   ((DEMO_W + TILE_W - 1) / TILE_W)
+#define TILES_Y   ((DEMO_H + TILE_H - 1) / TILE_H)
+#define TILES     (TILES_X * TILES_Y)
+#define CORES     2
+#define MAX_TRIS  8000   // of both cores
+#define MAX_REFS  14000  // triangles in tiles, of each core
+#define MAX_SHADE 2600   // triangles of shadow, of each core
+#define MAX_ITEMS 160
+#define CARDS_ITEM 24
+#define MAX_TEX   8  // the last: the actors'
+#define ACTOR_TEX (MAX_TEX - 1)
+#define NEAR_Z    0.25f
+#define CARD_FAR  11.0f
+#define HALF_W    (DEMO_W / 2.0f)
+#define HALF_H    (DEMO_H / 2.0f)
+#define WATER_KEY 0xF81F
+#define TEX_W     512  // the actors'
+#define TEX_H     256
+#define TEX_LEVELS 3
+
+// ------------------------------------------------------------------- state
+
+// A vertex on the screen
+typedef struct {
+    int16_t sx, sy;  // sixteenths of a pixel
+    int16_t ln, lf;  // how much night and fire, 4096 is 1
+    float   iw;      // 1/z; 0: behind the near plane
+    float   u, v;    // texels
+} sv_t;
+
+enum { K_BAKED, K_GROUND, K_CUTOUT, K_TUFT, K_WATER, K_SKY, K_ACTOR };
+#define F_RIGHT 1  // the middle corner is to the right of the long edge
+#define F_PERSP 2  // uw and vw are planes of u/z and v/z, else of u and v
+
+typedef struct {
+    int16_t x[3], y[3];  // from top to bottom
+    uint8_t kind, tex, level, flags;
+    float   iw, iwx, iwy;          // planes: at the middle of pixel 0, 0; to the right; down
+    float   u, ux, uy, v, vx, vy;
+    union {
+        int16_t l[6];  // K_ACTOR: the night at corner 0, to the right, down; the fire
+        struct {
+            uint16_t ka, kb;  // the others: 0 to 32
+            float    rho;     // F_PERSP: texels to a pixel at 1 m
+            uint32_t spare;
+        } k;
+    };
+} tri_t;
+_Static_assert(sizeof(tri_t) == 64, "a triangle is one cache line");
+
+typedef struct {
+    int16_t x[3], y[3];
+    uint8_t tx0, ty0, tx1, ty1, flags, spare[3];
+} shade_t;
+
+// What a pixel adds by its place in a 4x4 pattern: to the texture's place
+// (the next texel takes over little by little), to the colour, to the lights
+typedef struct {
+    int32_t  su, sv;
+    uint32_t d;             // three fields of 0 to 15
+    uint8_t  ka, kb, dark;  // the set's lights now; `dark`: kb in the fire's shadow
+    uint8_t  dk;            // 0 to 255
+} dots_t;
+
+typedef struct {
+    const uint32_t* px[STAGE_LEVELS];
+    uint16_t        h;
+    uint8_t         shift, first, levels;
+} tex_t;
+
+#define CLASSES 3  // what stands; what lies behind that; the sky
+typedef struct {
+    int       ntris, nrefs, nshades;
+    uint16_t  count[TILES * CLASSES], start[TILES * CLASSES + 1];
+    uint16_t* refs;
+    uint32_t* range;  // of each triangle: its tiles and its class
+    sv_t*     verts;
+    uint16_t* colour;
+    int32_t*  depth;
+    uint8_t*  mask;
+    shade_t*  shades;
+    uint32_t  pixels, triangles, us;
+    int       water;  // in this tile
+    render_stats_t st;
+} core_t;
+
+static struct {
+    core_t   core[CORES];
+    int      ready;
+    tri_t*   tris;  // core 0 fills them from the front, core 1 from the back
+    uint32_t* actor_px;
+    tex_t    tex[MAX_TEX];
+    dots_t   dots[4][4];
+    uint16_t* fb;
+    const stage_frame_t* f;
+    float    R[3][3];  // world to camera
+    float    P[3][3];  // the same, x and y in sixteenths of a pixel at 1 m
+    float    kx, ky;   // a point is in sight when |x| < kx * z
+    float    nx, ny;   // a sphere of radius r: kx * z + nx * r
+    float    most_night, most_fire;  // of an actor: together 30 sixteenths, so that no field overflows
+    int      item[MAX_ITEMS], nitems;
+    volatile int next_item, next_tile;
+    uint8_t  top[TILES][TILE_W];  // the first row of water in each column of a tile; 255: none
+    uint8_t  near[DEMO_H / 2][(DEMO_W / 2 + 7) / 8];  // what stands before the pond
+    int32_t  pond_iw;
+    int      water;
+    volatile int water_y1;
+    uint32_t mirror_us;
+    void (*start)(void (*fn)(void));
+    void (*join)(void);
+    uint64_t (*clock_us)(void);
+} S;
+
+INLINE uint64_t now(void) {
+    return S.clock_us != NULL ? S.clock_us() : 0;
+}
+void stage_set_clock(uint64_t (*f)(void)) {
+    S.clock_us = f;
+}
+void stage_set_worker(void (*start)(void (*fn)(void)), void (*join)(void)) {
+    S.start = start, S.join = join;
+}
+render_stats_t stage_stats(int c) {
+    const core_t*  k  = &S.core[c & 1];
+    render_stats_t st = k->st;
+    st.tris           = (uint32_t)k->ntris;
+    // the meter since it was last set to zero
+    static uint32_t before[2][7];
+    uint32_t        sum[7] = {0};
+    static const uint8_t group[M_COUNT] = {
+        [M_BONES] = 1, [M_SHADOWS] = 1, [M_VERTS] = 1, [M_SETVERTS] = 1, [M_TRIS] = 2, [M_SETTRIS] = 2, [M_CARDS] = 2, [M_BINS] = 3, [M_CLEAR] = 4, [M_SHADE] = 4,
+        [M_BAKED] = 5, [M_GROUND] = 5, [M_CUTOUT] = 5, [M_TUFT] = 5, [M_WATER] = 5, [M_SKY] = 5, [M_ACTOR] = 5, [M_AFTER] = 6, [M_SPARKS] = 6, [M_COPY] = 7, [M_MIRROR] = 7};
+    for (int i = 0; i < M_COUNT; i++)
+        if (group[i]) sum[group[i] - 1] += meter_us(meter_of(c, i)->cycles);
+    uint32_t* to[7] = {&st.vert_us, &st.tri_us, &st.bin_us, &st.bg_us, &st.raster_us, &st.part_us, &st.copy_us};
+    for (int i = 0; i < 7; i++) *to[i] = sum[i] >= before[c & 1][i] ? sum[i] - before[c & 1][i] : sum[i], before[c & 1][i] = sum[i];
+    return st;
+}
+uint32_t stage_core_us(int c) {
+    return S.core[c & 1].us;
+}
+uint32_t stage_mirror_us(void) {
+    return S.mirror_us;
+}
+uint32_t stage_pixels(void) {
+    return S.core[0].pixels + S.core[1].pixels;
+}
+uint32_t stage_triangles(void) {
+    return S.core[0].triangles + S.core[1].triangles;
+}
+
+static const uint8_t bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+
+int stage_init(void) {
+    if (S.ready) return 0;
+    S.tris     = big_alloc(sizeof(tri_t) * MAX_TRIS);
+    S.actor_px = big_alloc(TEX_W * TEX_H * 4 * 4 / 3 + 64);
+    if (S.tris == NULL || S.actor_px == NULL) return -1;
+    // the tiles first: they need the internal RAM most
+    for (int c = 0; c < CORES; c++) {
+        core_t* k = &S.core[c];
+        k->colour = fast_alloc(TILE_W * TILE_H * 2);
+        k->depth  = fast_alloc(TILE_W * TILE_H * 4);
+        k->mask   = fast_alloc(TILE_W * TILE_H);
+        if (!k->colour || !k->depth || !k->mask) return -1;
+    }
+    for (int c = 0; c < CORES; c++) {
+        core_t* k = &S.core[c];
+        k->verts  = fast_alloc(sizeof(sv_t) * STAGE_VERTS);
+        k->refs   = big_alloc(sizeof(uint16_t) * MAX_REFS);
+        k->range  = big_alloc(sizeof(uint32_t) * MAX_TRIS);
+        k->shades = big_alloc(sizeof(shade_t) * MAX_SHADE);
+        if (!k->verts || !k->refs || !k->range || !k->shades) return -1;
+    }
+    for (int y = 0; y < 4; y++)
+        for (int x = 0; x < 4; x++) {
+            dots_t*        q = &S.dots[y][x];
+            const uint32_t b = bayer[y][x];
+            // two more patterns, unlike the first, so that u, v and colour do not go together
+            q->su = ((int32_t)bayer[x][y] * 2 - 15) * 2048;
+            q->sv = ((int32_t)bayer[3 - y][(x + 2) & 3] * 2 - 15) * 2048;
+            q->d  = b | b << 10 | b << 20;
+            q->dk = (uint8_t)(bayer[(y + 1) & 3][3 - x] * 16 + 8);
+        }
+    S.ready = 1;
+    return 0;
+}
+
+// ------------------------------------------------------------- the textures
+
+#define FIELDS 0x01F07C1Fu  // blue, green, red of the night; the fire's are 5 bits up
+
+INLINE uint32_t pack555(int r, int g, int b) {
+    return (uint32_t)b | (uint32_t)g << 10 | (uint32_t)r << 20;
+}
+
+void stage_actor_texture(const uint16_t* px, const float night[3], const float fire[3]) {
+    uint32_t lut[2][3][64];
+    for (int w = 0; w < 2; w++)
+        for (int c = 0; c < 3; c++)
+            for (int i = 0; i < 64; i++) {
+                const int   n = c == 1 ? 63 : 31;
+                const float v = (i > n ? n : i) * (31.0f / n) * (w ? fire : night)[c] + 0.5f;
+                lut[w][c][i]  = v > 31 ? 31 : (uint32_t)v;
+            }
+    uint32_t* o = S.actor_px;
+    tex_t*    t = &S.tex[ACTOR_TEX];
+    for (int l = 0; l < TEX_LEVELS; l++) {
+        t->px[l] = o;
+        const int w = TEX_W >> l, h = TEX_H >> l, s = 1 << l, n = s * s;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                uint32_t r = 0, g = 0, b = 0;
+                for (int j = 0; j < s; j++) {
+                    const uint16_t* q = px + (y * s + j) * TEX_W + x * s;
+                    for (int i = 0; i < s; i++) r += q[i] >> 11, g += (q[i] >> 5) & 63, b += q[i] & 31;
+                }
+                r /= n, g /= n, b /= n;
+                *o++ = 0x80000000u | pack555(lut[0][0][r], lut[0][1][g], lut[0][2][b]) | pack555(lut[1][0][r], lut[1][1][g], lut[1][2][b]) << 5;
+            }
+        }
+    }
+    t->h = TEX_H, t->shift = 9, t->first = 0, t->levels = TEX_LEVELS;
+}
+
+static void take_texture(int i, const stage_tex_t* from) {
+    tex_t* t = &S.tex[i];
+    for (int l = 0; l < STAGE_LEVELS; l++) t->px[l] = from->level[l];
+    t->h = from->h, t->first = from->first, t->levels = from->levels;
+    t->shift = (uint8_t)(31 - __builtin_clz(from->w | 1));
+}
+
+// ------------------------------------------------------------ the triangles
+
+INLINE int tri_slot(const core_t* k, int i) {
+    return k == &S.core[0] ? i : MAX_TRIS - 1 - i;
+}
+
+INLINE int min3(int a, int b, int c) {
+    const int m = a < b ? a : b;
+    return m < c ? m : c;
+}
+INLINE int max3(int a, int b, int c) {
+    const int m = a > b ? a : b;
+    return m > c ? m : c;
+}
+// The tiles a triangle reaches; none when it has no pixel's middle
+INLINE int reach(int x0, int x1, int y0, int y1, int* tx0, int* tx1, int* ty0, int* ty1) {
+    int a = (x0 + 7) >> 4, b = ((x1 + 7) >> 4) - 1, c = (y0 + 7) >> 4, d = ((y1 + 7) >> 4) - 1;
+    if (a < 0) a = 0;
+    if (c < 0) c = 0;
+    if (b > DEMO_W - 1) b = DEMO_W - 1;
+    if (d > DEMO_H - 1) d = DEMO_H - 1;
+    if (a > b || c > d) return 0;
+    *tx0 = a / TILE_W, *tx1 = b / TILE_W, *ty0 = c / TILE_H, *ty1 = d / TILE_H;
+    return 1;
+}
+
+typedef struct {
+    int      kind, tex, cull;
+    uint16_t ka, kb;
+    float    rho;
+} how_t;
+
+INLINE void setup(core_t* k, const sv_t* a, const sv_t* b, const sv_t* c, const how_t* h, const int actor) {
+    int64_t area = (int64_t)(b->sx - a->sx) * (c->sy - a->sy) - (int64_t)(c->sx - a->sx) * (b->sy - a->sy);
+    if (area == 0 || (area > 0 && h->cull)) return;
+    int tx0, tx1, ty0, ty1;
+    if (!reach(min3(a->sx, b->sx, c->sx), max3(a->sx, b->sx, c->sx), min3(a->sy, b->sy, c->sy), max3(a->sy, b->sy, c->sy), &tx0, &tx1, &ty0, &ty1))
+        return;
+    if (S.core[0].ntris + S.core[1].ntris >= MAX_TRIS - 4) return;
+    const int refs = (tx1 - tx0 + 1) * (ty1 - ty0 + 1);
+    if (k->nrefs + refs > MAX_REFS) return;
+
+    // from top to bottom; each swap turns it round
+    const sv_t* t;
+    if (b->sy < a->sy) t = a, a = b, b = t, area = -area;
+    if (c->sy < b->sy) t = b, b = c, c = t, area = -area;
+    if (b->sy < a->sy) t = a, a = b, b = t, area = -area;
+
+    tri_t* o = &S.tris[tri_slot(k, k->ntris)];
+    o->x[0] = a->sx, o->x[1] = b->sx, o->x[2] = c->sx;
+    o->y[0] = a->sy, o->y[1] = b->sy, o->y[2] = c->sy;
+    int flags = area > 0 ? F_RIGHT : 0;
+
+    const float x0 = a->sx * (1 / 16.0f), y0 = a->sy * (1 / 16.0f);
+    const float x1 = b->sx * (1 / 16.0f) - x0, y1 = b->sy * (1 / 16.0f) - y0;
+    const float x2 = c->sx * (1 / 16.0f) - x0, y2 = c->sy * (1 / 16.0f) - y0;
+    const float inv = 1.0f / (x1 * y2 - x2 * y1);
+    const float gx1 = y2 * inv, gx2 = -y1 * inv, gy1 = -x2 * inv, gy2 = x1 * inv;
+    const float ox = 0.5f - x0, oy = 0.5f - y0;
+#define PLANE(to, A, B, C)                                        \
+    {                                                             \
+        const float d1 = (B) - (A), d2 = (C) - (A);               \
+        o->to##x = d1 * gx1 + d2 * gx2;                           \
+        o->to##y = d1 * gy1 + d2 * gy2;                           \
+        o->to    = (A) + o->to##x * ox + o->to##y * oy;           \
+    }
+    PLANE(iw, a->iw, b->iw, c->iw)
+    PLANE(u, a->u, b->u, c->u)
+    PLANE(v, a->v, b->v, c->v)
+
+    // The level whose texels are about as large as a pixel
+    const tex_t* tex  = &S.tex[h->tex];
+    const float  most = maxf(maxf(fabsf(o->ux), fabsf(o->uy)), maxf(fabsf(o->vx), fabsf(o->vy)));
+    union {
+        float    f;
+        uint32_t i;
+    } e   = {most * 1.15f};
+    int L = (int)(e.i >> 23) - 127;
+    L     = L < tex->first ? tex->first : L >= tex->levels ? tex->levels - 1 : L;
+
+    if (!actor && h->kind != K_WATER) {
+        // Straight lines are off by about a quarter of the way over the
+        // triangle times how much nearer its near end is
+        const float lo = minf(a->iw, minf(b->iw, c->iw)), hi = maxf(a->iw, maxf(b->iw, c->iw));
+        const float far_u = maxf(fabsf(b->u - a->u), fabsf(c->u - a->u)), far_v = maxf(fabsf(b->v - a->v), fabsf(c->v - a->v));
+        if (maxf(far_u, far_v) * (hi - lo) > 2.5f * lo * (float)(1 << L)) {
+            flags |= F_PERSP;
+            PLANE(u, a->u * a->iw, b->u * b->iw, c->u * c->iw)
+            PLANE(v, a->v * a->iw, b->v * b->iw, c->v * c->iw)
+        }
+    }
+    if (actor) {
+        const float n1 = b->ln - a->ln, n2 = c->ln - a->ln, f1 = b->lf - a->lf, f2 = c->lf - a->lf;
+        const float nx = n1 * gx1 + n2 * gx2, ny = n1 * gy1 + n2 * gy2, fx = f1 * gx1 + f2 * gx2, fy = f1 * gy1 + f2 * gy2;
+        memset(o->l, 0, sizeof(o->l));
+        if (maxf(maxf(fabsf(nx), fabsf(ny)), maxf(fabsf(fx), fabsf(fy))) < 2000.0f) {
+            o->l[0] = a->ln, o->l[1] = (int16_t)nx, o->l[2] = (int16_t)ny;
+            o->l[3] = a->lf, o->l[4] = (int16_t)fx, o->l[5] = (int16_t)fy;
+        } else {  // a sliver: one light
+            o->l[0] = (int16_t)((a->ln + b->ln + c->ln) / 3), o->l[3] = (int16_t)((a->lf + b->lf + c->lf) / 3);
+        }
+    } else {
+        o->k.ka = h->ka, o->k.kb = h->kb, o->k.rho = h->rho;
+    }
+    o->kind = (uint8_t)h->kind, o->tex = (uint8_t)h->tex, o->level = (uint8_t)L, o->flags = (uint8_t)flags;
+
+    const int cls = h->kind == K_SKY ? 2 : h->kind == K_GROUND || h->kind == K_CUTOUT || h->kind == K_TUFT || h->kind == K_WATER ? 1 : 0;
+    k->range[k->ntris++] = (uint32_t)(tx0 | tx1 << 4 | ty0 << 8 | ty1 << 12 | cls << 16);
+    k->nrefs += refs;
+    for (int ty = ty0; ty <= ty1; ty++)
+        for (int tx = tx0; tx <= tx1; tx++) k->count[(ty * TILES_X + tx) * CLASSES + cls]++;
+}
+
+static HOT void setup_actor(core_t* k, const sv_t* vs, const uint16_t* ix, int n) {
+    const how_t how = {.kind = K_ACTOR, .tex = ACTOR_TEX, .cull = 1};
+    for (; n > 0; n--, ix += 3) {
+        const sv_t *a = &vs[ix[0]], *b = &vs[ix[1]], *c = &vs[ix[2]];
+        // most that are not drawn look away: those go first
+        if ((b->sx - a->sx) * (c->sy - a->sy) - (c->sx - a->sx) * (b->sy - a->sy) >= 0 && a->iw < 3.0f) continue;
+        if (a->iw == 0 || b->iw == 0 || c->iw == 0) continue;
+        setup(k, a, b, c, &how, 1);
+    }
+}
+static HOT void setup_set(core_t* k, const sv_t* a, const sv_t* b, const sv_t* c, const how_t* h) {
+    setup(k, a, b, c, h, 0);
+}
+
+// Which triangles touch which tile, in the order they came
+static HOT void sort_tiles(core_t* k) {
+    uint16_t at[TILES * CLASSES];
+    uint32_t sum = 0;
+    for (int i = 0; i < TILES * CLASSES; i++) at[i] = k->start[i] = (uint16_t)sum, sum += k->count[i];
+    k->start[TILES * CLASSES] = (uint16_t)sum;
+    for (int i = 0; i < k->ntris; i++) {
+        const uint32_t r = k->range[i];
+        for (int ty = (r >> 8) & 15; ty <= (int)((r >> 12) & 15); ty++)
+            for (int tx = r & 15; tx <= (int)((r >> 4) & 15); tx++)
+                k->refs[at[(ty * TILES_X + tx) * CLASSES + (r >> 16)]++] = (uint16_t)tri_slot(k, i);
+    }
+}
+
+// ------------------------------------------------------------- the vertices
+
+INLINE int16_t screen(float v) {  // sixteenths, rounded down
+    v = minf(maxf(v, -32000.0f), 32000.0f);
+    return (int16_t)((int)(v + 32768.0f) - 32768);
+}
+
+static void to_camera(const float w[3], float out[3]) {
+    const float* p = S.f->cam.pos;
+    const float  x = w[0] - p[0], y = w[1] - p[1], z = w[2] - p[2];
+    for (int i = 0; i < 3; i++) out[i] = S.R[i][0] * x + S.R[i][1] * y + S.R[i][2] * z;
+}
+
+static int in_sight(const float centre[3], float r, float* z) {
+    float c[3];
+    to_camera(centre, c);
+    *z = c[2];
+    if (c[2] < NEAR_Z - r) return 0;
+    return fabsf(c[0]) - S.kx * c[2] <= r * S.nx && fabsf(c[1]) - S.ky * c[2] <= r * S.ny;
+}
+
+typedef struct {
+    float m[3][4];              // to the screen
+    float sun[3], fire[3], f0;  // the lights, in its frame
+} bone_t;
+
+static HOT void actor_vertices(const bone_t* bones, const stage_mesh_t* m, sv_t* o, float ambient) {
+    const stage_vtx_t* v = m->v;
+    for (int i = m->nv; i > 0; i--, v++, o++) {
+        const bone_t* b = &bones[v->bone];
+        const float   x = v->p[0], y = v->p[1], z = v->p[2];
+        const float   nx = v->n[0], ny = v->n[1], nz = v->n[2];
+        const float   cz = b->m[2][0] * x + b->m[2][1] * y + b->m[2][2] * z + b->m[2][3];
+        const float   cx = b->m[0][0] * x + b->m[0][1] * y + b->m[0][2] * z + b->m[0][3];
+        const float   cy = b->m[1][0] * x + b->m[1][1] * y + b->m[1][2] * z + b->m[1][3];
+        const float   iw = 1.0f / maxf(cz, 0.02f);
+        const float   ln = ambient + maxf(0.0f, nx * b->sun[0] + ny * b->sun[1] + nz * b->sun[2]);
+        const float   lf = b->f0 + maxf(0.0f, nx * b->fire[0] + ny * b->fire[1] + nz * b->fire[2]);
+        o->sx = screen(cx * iw + HALF_W * 16);
+        o->sy = screen(cy * iw + HALF_H * 16);
+        o->iw = cz < NEAR_Z ? 0.0f : iw;
+        o->u = v->u + 0.5f, o->v = v->v + 0.5f;
+        // together at most 31, with what the dots add
+        o->ln = (int16_t)minf(ln, S.most_night);
+        o->lf = (int16_t)minf(lf, S.most_fire);
+    }
+}
+
+// Where the light throws the vertices on the ground: light, vertex and
+// shadow are on one line, which is a matrix too
+static HOT void shadow_vertices(const float (*m)[3][4], const stage_mesh_t* mesh, sv_t* o) {
+    const stage_vtx_t* v = mesh->v;
+    for (int i = mesh->nv; i > 0; i--, v++, o++) {
+        const float(*q)[4] = m[v->bone];
+        const float x = v->p[0], y = v->p[1], z = v->p[2];
+        const float cz = q[2][0] * x + q[2][1] * y + q[2][2] * z + q[2][3];
+        o->iw          = cz < 0.05f ? 0.0f : 1.0f;
+        const float iw = 1.0f / maxf(cz, 0.02f);
+        o->sx          = screen((q[0][0] * x + q[0][1] * y + q[0][2] * z + q[0][3]) * iw + HALF_W * 16);
+        o->sy          = screen((q[1][0] * x + q[1][1] * y + q[1][2] * z + q[1][3]) * iw + HALF_H * 16);
+    }
+}
+
+static HOT void shadow_triangles(core_t* k, const sv_t* vs, const uint16_t* ix, int n) {
+    for (; n > 0 && k->nshades < MAX_SHADE; n--, ix += 3) {
+        const sv_t *a = &vs[ix[0]], *b = &vs[ix[1]], *c = &vs[ix[2]], *t;
+        if (a->iw == 0 || b->iw == 0 || c->iw == 0) continue;
+        int64_t area = (int64_t)(b->sx - a->sx) * (c->sy - a->sy) - (int64_t)(c->sx - a->sx) * (b->sy - a->sy);
+        if (area >= 0) continue;  // the side away from the light covers the same ground
+        int tx0, tx1, ty0, ty1;
+        if (!reach(min3(a->sx, b->sx, c->sx), max3(a->sx, b->sx, c->sx), min3(a->sy, b->sy, c->sy), max3(a->sy, b->sy, c->sy), &tx0, &tx1, &ty0, &ty1))
+            continue;
+        if (b->sy < a->sy) t = a, a = b, b = t, area = -area;
+        if (c->sy < b->sy) t = b, b = c, c = t, area = -area;
+        if (b->sy < a->sy) t = a, a = b, b = t, area = -area;
+        shade_t* s = &k->shades[k->nshades++];
+        s->x[0] = a->sx, s->x[1] = b->sx, s->x[2] = c->sx;
+        s->y[0] = a->sy, s->y[1] = b->sy, s->y[2] = c->sy;
+        s->tx0 = (uint8_t)tx0, s->tx1 = (uint8_t)tx1, s->ty0 = (uint8_t)ty0, s->ty1 = (uint8_t)ty1;
+        s->flags = area > 0 ? F_RIGHT : 0;
+    }
+}
+
+static void actor_item(core_t* k, const stage_actor_t* a) {
+    const stage_light_t* L  = &S.f->light;
+    const float          s = sinf(a->yaw), c = cosf(a->yaw);
+    const float          Y[3][3] = {{c, 0, s}, {0, 1, 0}, {-s, 0, c}};
+    const float          mid[3]  = {a->pos[0], a->pos[1] + a->centre, a->pos[2]};
+    float                z;
+    const int            seen = in_sight(mid, a->radius, &z);
+    const int            dark = S.f->set->shadow > 0.02f && a->shadow;
+    if (!seen && !dark) return;
+
+    // The shadow's matrix: w = (Ly - y), and a point on the ground is
+    // (Lx * w + (x - Lx) * Ly) / w. What the camera makes of it, times w.
+    bone_t       bones[STAGE_BONES];
+    float        sh[STAGE_BONES][3][4];
+    const float* G = S.f->set->shadow_from;
+    const float* E = S.f->cam.pos;
+    float        Q[3][4];
+    for (int i = 0; i < 3; i++) {
+        Q[i][0] = S.P[i][0] * G[1];
+        Q[i][1] = -(S.P[i][0] * (G[0] - E[0]) + S.P[i][1] * (0 - E[1]) + S.P[i][2] * (G[2] - E[2]));
+        Q[i][2] = S.P[i][2] * G[1];
+        Q[i][3] = G[1] * (S.P[i][0] * -E[0] + S.P[i][1] * -E[1] + S.P[i][2] * -E[2]);
+    }
+    const float reach_k = 1.0f / L->fire_radius;
+    for (int i = 0; i < a->nbones; i++) {
+        float W[3][4];  // from the bone to the world
+        for (int r = 0; r < 3; r++)
+            for (int j = 0; j < 4; j++) W[r][j] = Y[r][0] * a->M[i][0][j] + Y[r][1] * a->M[i][1][j] + Y[r][2] * a->M[i][2][j];
+        for (int r = 0; r < 3; r++) W[r][3] += a->pos[r];
+        bone_t* b = &bones[i];
+        if (seen) {
+            for (int r = 0; r < 3; r++) {
+                for (int j = 0; j < 3; j++) b->m[r][j] = S.P[r][0] * W[0][j] + S.P[r][1] * W[1][j] + S.P[r][2] * W[2][j];
+                b->m[r][3] = S.P[r][0] * (W[0][3] - E[0]) + S.P[r][1] * (W[1][3] - E[1]) + S.P[r][2] * (W[2][3] - E[2]);
+            }
+            // both lights in the bone's frame, in 1/256 of 1/16, for normals of 127
+            const float d[3] = {L->fire_pos[0] - W[0][3], L->fire_pos[1] - W[1][3], L->fire_pos[2] - W[2][3]};
+            const float dl   = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) + 1e-3f;
+            const float att  = maxf(0.0f, 1.0f - dl * reach_k);
+            const float f    = L->fire * att * att * 4096.0f;
+            for (int j = 0; j < 3; j++) {
+                b->sun[j]  = (W[0][j] * L->sun[0] + W[1][j] * L->sun[1] + W[2][j] * L->sun[2]) * (4096.0f / 127);
+                b->fire[j] = (W[0][j] * d[0] + W[1][j] * d[1] + W[2][j] * d[2]) * (0.65f * f / (dl * 127));
+            }
+            b->f0 = 0.35f * f + 64;
+        }
+        if (dark) {
+            for (int r = 0; r < 3; r++) {
+                for (int j = 0; j < 3; j++) sh[i][r][j] = Q[r][0] * W[0][j] + Q[r][1] * W[1][j] + Q[r][2] * W[2][j];
+                sh[i][r][3] = Q[r][0] * W[0][3] + Q[r][1] * W[1][3] + Q[r][2] * W[2][3] + Q[r][3];
+            }
+        }
+    }
+    meter_lap(M_BONES);
+    if (dark) {
+        const stage_mesh_t* m = &a->mesh[STAGE_LODS - 1];
+        shadow_vertices((const float(*)[3][4])sh, m, k->verts);
+        shadow_triangles(k, k->verts, m->tris, m->nt);
+        k->st.verts += m->nv;
+        meter_lap(M_SHADOWS);
+    }
+    if (!seen) return;
+    const float         px = S.f->cam.focal * HALF_W / maxf(z, 0.3f);  // pixels to a metre
+    const stage_mesh_t* m  = &a->mesh[px > 130 ? 0 : px > 58 ? 1 : 2];
+    actor_vertices(bones, m, k->verts, L->ambient * 4096.0f + 64);
+    meter_lap(M_VERTS);
+    setup_actor(k, k->verts, m->tris, m->nt);
+    k->st.verts += m->nv;
+    meter_lap(M_TRIS);
+}
+
+static HOT void set_vertices(const float* p, int n, const float at[3], sv_t* o) {
+    const float a = S.P[0][0], b = S.P[0][1], c = S.P[0][2], d = S.P[1][0], e = S.P[1][1], f = S.P[1][2], g = S.P[2][0], h = S.P[2][1],
+                i = S.P[2][2];
+    for (; n > 0; n--, p += 5, o++) {
+        const float x = p[0] - at[0], y = p[1] - at[1], z = p[2] - at[2];
+        const float cz = g * x + h * y + i * z;
+        const float iw = 1.0f / maxf(cz, 0.02f);
+        o->sx = screen((a * x + b * y + c * z) * iw + HALF_W * 16);
+        o->sy = screen((d * x + e * y + f * z) * iw + HALF_H * 16);
+        o->iw = cz < NEAR_Z ? 0.0f : iw;
+        o->u = p[3], o->v = p[4];
+    }
+}
+
+// Cut at the near plane: one or two triangles are left
+static void cut(core_t* k, const stage_chunk_t* c, const uint16_t* ix, const float at[3], const how_t* h) {
+    float q[3][5];
+    for (int i = 0; i < 3; i++) {
+        const float* p    = &c->verts[ix[i] * 5];
+        const float  d[3] = {p[0] - at[0], p[1] - at[1], p[2] - at[2]};
+        for (int r = 0; r < 3; r++) q[i][r] = S.P[r][0] * d[0] + S.P[r][1] * d[1] + S.P[r][2] * d[2];
+        q[i][3] = p[3], q[i][4] = p[4];
+    }
+    sv_t o[4];
+    int  n = 0;
+    for (int i = 0; i < 3; i++) {
+        const float *a = q[i], *b = q[i == 2 ? 0 : i + 1];
+        float        e[5];
+        for (int way = 0; way < 2; way++) {
+            if (way == 0) {
+                if (a[2] < NEAR_Z) continue;
+                memcpy(e, a, sizeof(e));
+            } else {
+                if ((a[2] < NEAR_Z) == (b[2] < NEAR_Z)) continue;
+                const float t = (NEAR_Z - a[2]) / (b[2] - a[2]);
+                for (int j = 0; j < 5; j++) e[j] = a[j] + (b[j] - a[j]) * t;
+                e[2] = NEAR_Z;
+            }
+            o[n].iw = 1.0f / e[2];
+            o[n].sx = screen(e[0] * o[n].iw + HALF_W * 16);
+            o[n].sy = screen(e[1] * o[n].iw + HALF_H * 16);
+            o[n].u = e[3], o[n].v = e[4];
+            n++;
+        }
+    }
+    for (int i = 2; i < n; i++) setup_set(k, &o[0], &o[i - 1], &o[i], h);
+}
+
+static HOT void chunk_item(core_t* k, const stage_chunk_t* c) {
+    const stage_set_t* set   = S.f->set;
+    static const float  none[3];
+    const float*        at = c->mode == STAGE_SKY ? none : S.f->cam.pos;  // the sky comes along
+    set_vertices(c->verts, c->nv, at, k->verts);
+    meter_lap(M_SETVERTS);
+    static const uint8_t kinds[] = {[STAGE_OPAQUE] = K_BAKED, [STAGE_GROUND] = K_GROUND, [STAGE_CUTOUT] = K_CUTOUT, [STAGE_SKY] = K_SKY, [STAGE_WATER] = K_WATER};
+    const int   ka  = (int)(set->sky[0] * 16 + 0.5f);
+    const how_t how = {.kind = kinds[c->mode], .tex = (int)(c->tex - set->tex), .cull = !c->two_sided, .ka = (uint16_t)(ka > 16 ? 16 : ka),
+                       .rho = c->density / (S.f->cam.focal * HALF_W)};
+    const uint16_t* ix = c->tris;
+    for (int i = c->nt; i > 0; i--, ix += 3) {
+        const sv_t *v0 = &k->verts[ix[0]], *v1 = &k->verts[ix[1]], *v2 = &k->verts[ix[2]];
+        const int   in = (v0->iw > 0) + (v1->iw > 0) + (v2->iw > 0);
+        if (in == 3) setup_set(k, v0, v1, v2, &how);
+        else if (in > 0) cut(k, c, ix, at, &how);
+    }
+    k->st.verts += c->nv;
+    meter_lap(M_SETTRIS);
+}
+
+static HOT void card_item(core_t* k, int first, int last) {
+    const stage_set_t* set = S.f->set;
+    const float         up[3] = {S.P[0][1], S.P[1][1], S.P[2][1]}, across = S.f->cam.focal * HALF_W * 16;
+    how_t               how = {.kind = K_TUFT, .tex = (int)(set->card_tex - set->tex), .cull = 0};
+    for (int i = first; i < last; i++) {
+        const stage_card_t* q = &set->cards[i];
+        float                c[3];
+        to_camera(q->pos, c);
+        if (c[2] < NEAR_Z + 0.15f || c[2] > CARD_FAR || fabsf(c[0]) > S.kx * c[2] + q->w) continue;
+        const float x = c[0] * across, y = -c[1] * across, hw = q->w * 0.5f * across;
+        const float iw0 = 1.0f / c[2], iw1 = 1.0f / maxf(c[2] + up[2] * q->h, 0.1f);
+        const float lean = q->lean * across, tx = x + up[0] * q->h + lean, ty = y + up[1] * q->h;
+        const sv_t  v[4] = {
+            {.sx = screen((x - hw) * iw0 + HALF_W * 16), .sy = screen(y * iw0 + HALF_H * 16), .iw = iw0, .u = q->u0, .v = q->v1},
+            {.sx = screen((x + hw) * iw0 + HALF_W * 16), .sy = screen(y * iw0 + HALF_H * 16), .iw = iw0, .u = q->u1, .v = q->v1},
+            {.sx = screen((tx + hw) * iw1 + HALF_W * 16), .sy = screen(ty * iw1 + HALF_H * 16), .iw = iw1, .u = q->u1, .v = q->v0},
+            {.sx = screen((tx - hw) * iw1 + HALF_W * 16), .sy = screen(ty * iw1 + HALF_H * 16), .iw = iw1, .u = q->u0, .v = q->v0},
+        };
+        // its own share of both lights: grey is good enough for grass
+        const float a = (q->k[0] + 2 * q->k[1] + q->k[2]) * 4 * set->ka[0], b = (q->k[3] + 2 * q->k[4] + q->k[5]) * 4 * set->kb[0];
+        const int   kb = (int)minf(b + 0.5f, 20), ka = (int)minf(a + 0.5f, 30 - kb);
+        how.ka = (uint16_t)ka, how.kb = (uint16_t)kb;
+        setup_set(k, &v[0], &v[1], &v[2], &how);
+        setup_set(k, &v[0], &v[2], &v[3], &how);
+    }
+    meter_lap(M_CARDS);
+}
+
+static void core_setup(core_t* k) {
+    const stage_frame_t* f = S.f;
+    for (;;) {
+        const int n = __atomic_fetch_add(&S.next_item, 1, __ATOMIC_RELAXED);
+        if (n >= S.nitems) break;
+        const int i = S.item[n];
+        if (i < f->nactors) {
+            actor_item(k, f->actors[i]);
+        } else if (i < f->nactors + f->set->nchunks) {
+            chunk_item(k, &f->set->chunks[i - f->nactors]);
+        } else {
+            const int g = (i - f->nactors - f->set->nchunks) * CARDS_ITEM;
+            card_item(k, g, g + CARDS_ITEM < f->set->ncards ? g + CARDS_ITEM : f->set->ncards);
+        }
+    }
+    sort_tiles(k);
+    meter_lap(M_BINS);
+}
+
+// --------------------------------------------------------------- the pixels
+
+// The edges of a triangle, row by row. A pixel belongs to it when its middle
+// is inside; two triangles with the same edge share no pixel and leave none.
+typedef struct {
+    int32_t x, dx;
+} edge_t;
+
+INLINE edge_t edge(const int16_t* x, const int16_t* y, int a, int b, int row) {
+    const float s = (float)(x[b] - x[a]) / (float)(y[b] - y[a]);
+    edge_t      e;
+    e.x  = (int32_t)((x[a] + (float)(row * 16 + 8 - y[a]) * s) * 4096.0f);
+    e.dx = (int32_t)minf(maxf(s * 65536.0f, -2.0e9f), 2.0e9f);
+    return e;
+}
+
+// Runs the code given for each row with pixels: y, and xs to xe (that one not)
+#define ROWS(T, ...)                                                                                           \
+    int y = (T->y[0] + 7) >> 4, end = (T->y[2] + 7) >> 4;                                                      \
+    if (y < ty0) y = ty0;                                                                                      \
+    if (end > ty0 + TILE_H) end = ty0 + TILE_H;                                                                \
+    if (end > DEMO_H) end = DEMO_H;                                                                            \
+    if (y >= end) return;                                                                                      \
+    const int mid = (T->y[1] + 7) >> 4, x_end = tx0 + TILE_W < DEMO_W ? tx0 + TILE_W : DEMO_W;                 \
+    edge_t    lng = edge(T->x, T->y, 0, 2, y);                                                                 \
+    while (y < end) {                                                                                          \
+        const int upper = y < mid, stop = upper && mid < end ? mid : end;                                      \
+        edge_t    sht = upper ? edge(T->x, T->y, 0, 1, y) : edge(T->x, T->y, 1, 2, y);                         \
+        for (; y < stop; y++, lng.x += lng.dx, sht.x += sht.dx) {                                              \
+            int xs = ((T->flags & F_RIGHT ? lng.x : sht.x) + 0x7FFF) >> 16;                                    \
+            int xe = ((T->flags & F_RIGHT ? sht.x : lng.x) + 0x7FFF) >> 16;                                    \
+            if (xs < tx0) xs = tx0;                                                                            \
+            if (xe > x_end) xe = x_end;                                                                        \
+            if (xs >= xe) continue;                                                                            \
+            __VA_ARGS__                                                                                        \
+        }                                                                                                      \
+    }
+
+static HOT void draw_shade(core_t* k, const shade_t* t, int tx0, int ty0) {
+    ROWS(t, memset(k->mask + (y - ty0) * TILE_W + xs - tx0, 1, (size_t)(xe - xs));)
+}
+
+#define DEPTH 268435456.0f  // 1/z = 1; the near plane is at 4
+
+// three fields of 10 bits, 5.4 and one for too much, to RGB565
+INLINE uint16_t to565(uint32_t s) {
+    const uint32_t over = s & 0x20080200u;
+    if (__builtin_expect(over != 0, 0)) s |= over - (over >> 9);
+    return (uint16_t)(((s >> 13) & 0xF800) | ((s >> 8) & 0x07E0) | ((s >> 4) & 0x1F));
+}
+
+INLINE void fill(core_t* k, const tri_t* t, int tx0, int ty0, const int kind, const int persp) {
+    const tex_t* tex   = &S.tex[t->tex];
+    const float  iwx   = t->iwx;
+    int          drawn = 0;
+    int          L     = t->level;
+    float        scale = 65536.0f / (float)(1 << L);
+    const int32_t dz   = (int32_t)(iwx * DEPTH);
+    float        u0 = t->u * (persp ? 65536.0f : scale), ux = t->ux * (persp ? 65536.0f : scale), uy = t->uy * (persp ? 65536.0f : scale);
+    float        v0 = t->v * (persp ? 65536.0f : scale), vx = t->vx * (persp ? 65536.0f : scale), vy = t->vy * (persp ? 65536.0f : scale);
+    int32_t      du = persp ? 0 : (int32_t)ux, dv = persp ? 0 : (int32_t)vx;
+    const uint32_t* px = tex->px[L];
+    uint32_t     um = (1u << (tex->shift - L)) - 1, sh = tex->shift - L, vm = ((uint32_t)tex->h >> L) - 1;
+    const uint32_t ka = t->k.ka, kb = t->k.kb;
+    const int32_t dn = kind == K_ACTOR ? t->l[1] : 0, df = kind == K_ACTOR ? t->l[4] : 0;
+    ROWS(t, {
+        int32_t*      zp = k->depth + (y - ty0) * TILE_W + xs - tx0;
+        uint16_t*     cp = k->colour + (y - ty0) * TILE_W + xs - tx0;
+        const uint8_t* mp = k->mask + (y - ty0) * TILE_W + xs - tx0;
+        const dots_t* dots = S.dots[y & 3];
+        const float   fx = xs;
+        const float   fy = y;
+        float         iw = t->iw + iwx * fx + t->iwy * fy;
+        int32_t       z  = (int32_t)(iw * DEPTH);
+        float         uu = u0 + ux * fx + uy * fy;
+        float         vv = v0 + vx * fx + vy * fy;
+        int32_t       u, v, n = 0, f = 0;
+        float         w = 1;
+        if (persp) {
+            w = 1.0f / iw;
+            u = (int32_t)(uu * w), v = (int32_t)(vv * w);
+        } else {
+            u = (int32_t)uu, v = (int32_t)vv;
+        }
+        if (kind == K_ACTOR) {
+            const float ax = fx + 0.5f - t->x[0] * (1 / 16.0f);
+            const float ay = fy + 0.5f - t->y[0] * (1 / 16.0f);
+            n = (int32_t)(t->l[0] + t->l[1] * ax + t->l[2] * ay);
+            f = (int32_t)(t->l[3] + t->l[4] * ax + t->l[5] * ay);
+        }
+        int x = xs;
+        while (x < xe) {
+            int run = xe - x;
+            int32_t u1 = 0;
+            int32_t v1 = 0;
+            int32_t ru = u;
+            int32_t rv = v;
+            if (persp) {
+                if (run > 16) run = 16;
+                if (kind != K_SKY) {
+                    union {
+                        float    f;
+                        uint32_t i;
+                    } e = {t->k.rho * w * 1.15f};
+                    L   = (int)(e.i >> 23) - 127;
+                    L   = L < tex->first ? tex->first : L >= tex->levels ? tex->levels - 1 : L;
+                    px = tex->px[L], sh = tex->shift - L, um = (1u << sh) - 1, vm = ((uint32_t)tex->h >> L) - 1;
+                }
+                iw += iwx * run, uu += ux * run, vv += vx * run;
+                w  = 1.0f / iw;
+                u1 = (int32_t)(uu * w), v1 = (int32_t)(vv * w);
+                du = run == 16 ? (u1 - u) >> 4 : (u1 - u) / run;
+                dv = run == 16 ? (v1 - v) >> 4 : (v1 - v) / run;
+                du >>= L, dv >>= L, ru >>= L, rv >>= L;
+            }
+            const int stop_ = x + run;
+            for (; x < stop_; x++, zp++, cp++, mp++, ru += du, rv += dv, z += dz, n += dn, f += df) {
+                if (kind == K_SKY ? *zp != 0 : z <= *zp) continue;
+                if (kind == K_WATER) {
+                    *zp = z, *cp = WATER_KEY, drawn++;
+                    continue;
+                }
+                const dots_t*  q  = &dots[x & 3];
+                const uint32_t tu = ((uint32_t)(ru + q->su) >> 16) & um;
+                uint32_t       tv = (uint32_t)((rv + q->sv) >> 16);
+                if (__builtin_expect(tv > vm, 0)) tv = (int32_t)tv < 0 ? 0 : vm;
+                if (kind == K_SKY) {
+                    const uint32_t a = ((const uint16_t*)px)[tv << sh | tu];
+                    if (ka == 16) {
+                        *cp = (uint16_t)a;
+                    } else {
+                        const uint32_t s = (((a | a << 16) & 0x07E0F81Fu) * ka) >> 4 & 0x07E0F81Fu;
+                        *cp              = (uint16_t)(s | s >> 16);
+                    }
+                    drawn++;
+                    continue;
+                }
+                const uint32_t a = px[tv << sh | tu];
+                if ((kind == K_CUTOUT || kind == K_TUFT) && a == 0) continue;
+                if (kind == K_ACTOR) {
+                    // its light is fainter and has finer steps, 64 to 1: red
+                    // and blue together, green apart
+                    const uint32_t ln = (uint32_t)(n + (q->dk >> 2)) >> 6, lf = (uint32_t)(f + (q->dk >> 2)) >> 6;
+                    const uint32_t g    = ((a >> 10) & 31) * ln + ((a >> 15) & 31) * lf + ((q->d & 15) << 1);
+                    uint32_t       rb   = (a & 0x01F0001Fu) * ln + ((a >> 5) & 0x01F0001Fu) * lf + ((q->d & 0x00F0000Fu) << 2);
+                    const uint32_t over = rb & 0x80000800u;
+                    if (__builtin_expect(over != 0, 0)) rb |= over - (over >> 5);
+                    *zp = z;
+                    *cp = (uint16_t)(((rb >> 15) & 0xF800) | (g > 2047 ? 2047 : g) >> 5 << 5 | ((rb >> 6) & 31));
+                    drawn++;
+                    continue;
+                }
+                uint32_t s = q->d;
+                if (kind == K_TUFT) {
+                    s += (a & FIELDS) * ka + ((a >> 5) & FIELDS) * kb;
+                } else {
+                    s += (a & FIELDS) * q->ka + ((a >> 5) & FIELDS) * (kind == K_GROUND && *mp ? q->dark : q->kb);
+                }
+                *zp = z;
+                *cp = to565(s);
+                drawn++;
+            }
+            if (persp) u = u1, v = v1;
+        }
+        if (kind == K_WATER) k->water = 1;
+    })
+    k->pixels += (uint32_t)drawn;
+    k->triangles++;
+}
+
+#define DRAW(name, kind, persp) \
+    static HOT void name(core_t* k, const tri_t* t, int tx0, int ty0) { fill(k, t, tx0, ty0, kind, persp); }
+DRAW(draw_baked, K_BAKED, 0)
+DRAW(draw_baked_p, K_BAKED, 1)
+DRAW(draw_ground, K_GROUND, 0)
+DRAW(draw_ground_p, K_GROUND, 1)
+DRAW(draw_cutout, K_CUTOUT, 0)
+DRAW(draw_cutout_p, K_CUTOUT, 1)
+DRAW(draw_tuft, K_TUFT, 0)
+DRAW(draw_tuft_p, K_TUFT, 1)
+DRAW(draw_sky, K_SKY, 0)
+DRAW(draw_sky_p, K_SKY, 1)
+DRAW(draw_water, K_WATER, 0)
+DRAW(draw_actor, K_ACTOR, 0)
+
+// ------------------------------------------------------ the fire, the sparks
+
+INLINE uint16_t add565(uint32_t a, uint32_t r, uint32_t g, uint32_t b) {
+    r += a >> 11, g += (a >> 5) & 63, b += a & 31;
+    return (uint16_t)((r > 31 ? 31 : r) << 11 | (g > 63 ? 63 : g) << 5 | (b > 31 ? 31 : b));
+}
+
+// The fire's picture, added; hidden by what is nearer
+static HOT void draw_glow(core_t* k, const stage_glow_t* g, int tx0, int ty0, int tw, int th) {
+    float c[3];
+    to_camera(g->pos, c);
+    if (c[2] <= NEAR_Z) return;
+    const float   s  = S.f->cam.focal * HALF_W / c[2];
+    const float   x0 = HALF_W + (c[0] - g->size[0] * 0.5f) * s, y1 = HALF_H - c[1] * s;
+    const float   gw = g->size[0] * s, gh = g->size[1] * s * S.R[1][1], y0 = y1 - gh;
+    const int32_t front = (int32_t)(DEPTH / (c[2] - 0.15f));
+    const int32_t du = (int32_t)(g->w * 65536.0f / gw), dv = (int32_t)(g->h * 65536.0f / gh);
+    const int     xa = (int)maxf(x0, tx0), xb = (int)minf(x0 + gw, tx0 + tw), ya = (int)maxf(y0, ty0), yb = (int)minf(y1, ty0 + th);
+    for (int y = ya; y < yb; y++) {
+        const int32_t v = (int32_t)((y + 0.5f - y0) * dv);
+        int32_t       u = (int32_t)((xa + 0.5f - x0) * du);
+        for (int x = xa; x < xb; x++, u += du) {
+            const int o = (y - ty0) * TILE_W + (x - tx0);
+            if (front < k->depth[o] || k->colour[o] == WATER_KEY) continue;
+            const dots_t* q  = &S.dots[y & 3][x & 3];
+            const int     tu = (u + q->su) >> 16, tv = (v + q->sv) >> 16;
+            if ((unsigned)tu >= (unsigned)g->w || (unsigned)tv >= (unsigned)g->h) continue;
+            const uint32_t p = g->px[tv * g->w + tu];
+            if (p) k->colour[o] = add565(k->colour[o], p >> 11, (p >> 5) & 63, p & 31);
+        }
+    }
+}
+
+#define MAX_PARTS 512
+static struct {
+    int16_t  x, y, r;
+    uint8_t  cr, cg, cb;
+    uint16_t strength;
+    int32_t  iw;
+    float    fall;  // strength lost with each pixel of distance, squared
+} spark[MAX_PARTS];
+static int nsparks;
+
+static void place_sparks(const render_particle_t* p, int n) {
+    nsparks = 0;
+    for (int i = 0; i < n && nsparks < MAX_PARTS; i++, p++) {
+        float c[3];
+        if (p->strength == 0) continue;
+        to_camera(p->pos, c);
+        if (c[2] <= NEAR_Z) continue;
+        const float s = S.f->cam.focal * HALF_W / c[2];
+        const int   x = (int)(HALF_W + c[0] * s), y = (int)(HALF_H - c[1] * s);
+        int         r = (int)(p->size * s);
+        r             = r < 1 ? 1 : r > 64 ? 64 : r;
+        if (x + r < 0 || x - r >= DEMO_W || y + r < 0 || y - r >= DEMO_H) continue;
+        spark[nsparks].x = (int16_t)x, spark[nsparks].y = (int16_t)y, spark[nsparks].r = (int16_t)r;
+        spark[nsparks].cr = (uint8_t)(p->colour >> 11), spark[nsparks].cg = (uint8_t)((p->colour >> 5) & 63), spark[nsparks].cb = (uint8_t)(p->colour & 31);
+        spark[nsparks].strength = p->strength, spark[nsparks].iw = (int32_t)(DEPTH / c[2]);
+        spark[nsparks].fall = r == 1 ? 0 : p->strength * 256.0f / (r * r);
+        nsparks++;
+    }
+}
+
+static HOT void draw_sparks(core_t* k, int tx0, int ty0, int tw, int th) {
+    for (int i = 0; i < nsparks; i++) {
+        const int sx = spark[i].x, sy = spark[i].y, r = spark[i].r;
+        if (sx + r < tx0 || sx - r >= tx0 + tw || sy + r < ty0 || sy - r >= ty0 + th) continue;
+        const int      ya = sy - r > ty0 ? sy - r : ty0, yb = sy + r < ty0 + th - 1 ? sy + r : ty0 + th - 1;
+        const int32_t  fall = (int32_t)spark[i].fall, iw = spark[i].iw;
+        const uint32_t cr = spark[i].cr, cg = spark[i].cg, cb = spark[i].cb;
+        for (int y = ya; y <= yb; y++) {
+            const int dy = y - sy, in = r * r - dy * dy;
+            const int half = r == 1 ? (dy == 0) : (int)sqrtf((float)in);
+            const int xa = sx - half > tx0 ? sx - half : tx0, xb = sx + half < tx0 + tw - 1 ? sx + half : tx0 + tw - 1;
+            uint16_t*      cp = k->colour + (y - ty0) * TILE_W - tx0;
+            const int32_t* zp = k->depth + (y - ty0) * TILE_W - tx0;
+            for (int x = xa; x <= xb; x++) {
+                if (iw < zp[x] || cp[x] == WATER_KEY) continue;
+                const int      dx = x - sx;
+                const uint32_t a  = r == 1 ? spark[i].strength : (uint32_t)(((in - dx * dx) * fall) >> 8);
+                if (a < 4) continue;
+                cp[x] = add565(cp[x], cr * a >> 8, cg * a >> 8, cb * a >> 8);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the tiles
+
+static HOT void draw_tiles(core_t* k) {
+    for (;;) {
+        const int tile = __atomic_fetch_add(&S.next_tile, 1, __ATOMIC_RELAXED);
+        if (tile >= TILES) break;
+        const int      tx = tile % TILES_X, ty = tile / TILES_X, tx0 = tx * TILE_W, ty0 = ty * TILE_H;
+        const int      tw = DEMO_W - tx0 < TILE_W ? DEMO_W - tx0 : TILE_W, th = DEMO_H - ty0 < TILE_H ? DEMO_H - ty0 : TILE_H;
+        memset(k->depth, 0, TILE_W * TILE_H * 4);
+        memset(k->colour, 0, TILE_W * TILE_H * 2);
+        memset(k->mask, 0, TILE_W * TILE_H);
+        meter_lap(M_CLEAR);
+        for (int c = 0; c < CORES; c++) {
+            const shade_t* s = S.core[c].shades;
+            for (int i = S.core[c].nshades; i > 0; i--, s++)
+                if (tx >= s->tx0 && tx <= s->tx1 && ty >= s->ty0 && ty <= s->ty1) draw_shade(k, s, tx0, ty0);
+        }
+        meter_lap(M_SHADE);
+        k->water = 0;
+        int kind = -1;
+        for (int cls = 0; cls < CLASSES; cls++) {
+            for (int c = 0; c < CORES; c++) {
+                const core_t* from = &S.core[c];
+                const int     b    = tile * CLASSES + cls;
+                for (int i = from->start[b]; i < from->start[b + 1]; i++) {
+                    const tri_t* t = &S.tris[from->refs[i]];
+                    const int    p = t->flags & F_PERSP;
+                    if (meter_deep && t->kind != kind) {
+                        if (kind >= 0) meter_lap(M_BAKED + kind);
+                        kind = t->kind;
+                    }
+                    switch (t->kind) {
+                        case K_ACTOR: draw_actor(k, t, tx0, ty0); break;
+                        case K_BAKED: (p ? draw_baked_p : draw_baked)(k, t, tx0, ty0); break;
+                        case K_GROUND: (p ? draw_ground_p : draw_ground)(k, t, tx0, ty0); break;
+                        case K_CUTOUT: (p ? draw_cutout_p : draw_cutout)(k, t, tx0, ty0); break;
+                        case K_TUFT: (p ? draw_tuft_p : draw_tuft)(k, t, tx0, ty0); break;
+                        case K_WATER: draw_water(k, t, tx0, ty0); break;
+                        default: (p ? draw_sky_p : draw_sky)(k, t, tx0, ty0); break;
+                    }
+                }
+            }
+        }
+        meter_lap(kind < 0 ? M_BAKED : M_BAKED + kind);
+        // For the pond: where it begins, and what stands before it
+        uint8_t* top = S.top[tile];
+        memset(top, 255, TILE_W);
+        if (k->water) {
+            S.water = 1;
+            for (int y = 0; y < th; y++) {
+                const uint16_t* row = k->colour + y * TILE_W;
+                for (int x = 0; x < tw; x++)
+                    if (row[x] == WATER_KEY && top[x] == 255) top[x] = (uint8_t)y;
+            }
+        }
+        for (int y = 0; y < th; y += 2) {
+            const int32_t* z = k->depth + y * TILE_W;
+            uint8_t*       o = S.near[(ty0 + y) >> 1] + (tx0 >> 4);
+            for (int x = 0; x < tw; x += 16) {
+                unsigned bits = 0;
+                for (int b = 0; b < 8; b++) bits |= (unsigned)(z[x + b * 2] > S.pond_iw) << b;
+                *o++ = (uint8_t)bits;
+            }
+        }
+        meter_lap(M_AFTER);
+        if (S.f->glow != NULL) draw_glow(k, S.f->glow, tx0, ty0, tw, th);
+        draw_sparks(k, tx0, ty0, tw, th);
+        meter_lap(M_SPARKS);
+        for (int y = 0; y < th; y++) memcpy(S.fb + (ty0 + y) * DEMO_W + tx0, k->colour + y * TILE_W, (size_t)tw * 2);
+        meter_lap(M_COPY);
+    }
+}
+
+// ----------------------------------------------------------------- the pond
+
+static int16_t shore[DEMO_W];
+static int     shore_y0;
+static int8_t  wave_table[256];
+
+static void find_shore(void) {
+    static int16_t top[DEMO_W];
+    if (wave_table[64] == 0)
+        for (int i = 0; i < 256; i++) wave_table[i] = (int8_t)(127 * sinf(i * 6.2831853f / 256));
+    shore_y0 = DEMO_H;
+    for (int x = 0; x < DEMO_W; x++) {
+        top[x] = -1;
+        for (int ty = 0; ty < TILES_Y && top[x] < 0; ty++) {
+            const uint8_t t = S.top[ty * TILES_X + x / TILE_W][x % TILE_W];
+            if (t != 255) top[x] = (int16_t)(ty * TILE_H + t);
+        }
+        if (top[x] >= 0 && top[x] < shore_y0) shore_y0 = top[x];
+    }
+    // a post or a reed before the shore hides it: the highest of the neighbours
+    for (int x = 0; x < DEMO_W; x++) {
+        int best = DEMO_H;
+        for (int i = x - 9 < 0 ? 0 : x - 9; i <= x + 9 && i < DEMO_W; i++)
+            if (top[i] >= 0 && top[i] < best) best = top[i];
+        shore[x] = (int16_t)best;
+    }
+}
+
+// Each column mirrors what stands above its far shore, moved by ripples,
+// darker, with a little of the water's own blue
+static HOT void mirror(int xa, int xb) {
+    const float    t    = S.f->set->water_t;
+    uint32_t       last = 0x0882;  // the night sky, where nothing is known
+    uint16_t       line[DEMO_W / 2];
+    for (int y = shore_y0; y < DEMO_H; y++) {
+        uint16_t*   out  = S.fb + y * DEMO_W;
+        const float near = (float)(y - shore_y0 + 4) / (float)(DEMO_H - shore_y0 + 4);  // 0 far, 1 at our feet
+        // the ripples: rows of waves, closer together far away
+        const float ph   = 5.0f / (near + 0.05f);
+        const float wave = sinf(ph * 2.1f + t * 2.3f) + 0.6f * sinf(ph * 3.7f - t * 1.7f);
+        const int   dy   = (int)(wave * (0.6f + 3.5f * near));
+        const int   amp  = (int)((0.4f + 3.0f * near) * 516);  // of 127 to 16.16
+        const uint32_t k = 8 * (225 - (int)(70.0f * near)) / 64;  // of 32: looking down into it, it mirrors less
+        uint32_t    a = (uint32_t)(int32_t)((ph * 1.3f + t * 1.9f) * (65536 * 256 / 6.2831853f)) + (uint32_t)xa * 133506u;
+        memcpy(line, out + xa, (size_t)(xb - xa) * 2);
+        for (int x = xa; x < xb; x++, a += 133506u) {  // 0.05 a pixel
+            if (line[x - xa] != WATER_KEY) continue;
+            const int edge_y = shore[x];
+            int       sy = 2 * edge_y - 1 - y + dy, sx = x + ((amp * wave_table[(a >> 16) & 255] + 32768) >> 16);
+            sy = sy > edge_y - 1 ? edge_y - 1 : sy;
+            sy = sy < 0 ? 0 : sy;
+            sx = sx < 0 ? 0 : sx >= DEMO_W ? DEMO_W - 1 : sx;
+            uint32_t c = S.fb[sy * DEMO_W + sx];
+            if (c == WATER_KEY || (S.near[sy >> 1][sx >> 4] >> ((sx >> 1) & 7) & 1)) c = last;
+            last             = c;
+            const uint32_t s = (((c | c << 16) & 0x07E0F81Fu) * k >> 5 & 0x07E0F81Fu);
+            out[x]           = add565((s | s >> 16) & 0xFFFF, 0, 1, 1);
+        }
+    }
+}
+
+// --------------------------------------------------------------- the picture
+
+static void phase_setup_1(void) {
+    meter_lap(M_NONE);
+    const uint64_t t0 = now();
+    core_setup(&S.core[1]);
+    S.core[1].us = (uint32_t)(now() - t0);
+}
+static void phase_tiles_1(void) {
+    meter_lap(M_NONE);
+    const uint64_t t0 = now();
+    draw_tiles(&S.core[1]);
+    S.core[1].us += (uint32_t)(now() - t0);
+}
+static void phase_mirror_1(void) {
+    meter_lap(M_NONE);
+    mirror(DEMO_W / 2, DEMO_W);
+    meter_lap(M_MIRROR);
+}
+
+static float sort_key[MAX_ITEMS];
+
+static void lights(float ka, float kb, float dark) {  // in the dots: steps finer than 1/16
+    for (int y = 0; y < 4; y++)
+        for (int x = 0; x < 4; x++) {
+            dots_t*     q = &S.dots[y][x];
+            const float d = q->dk / 256.0f;
+            const int   b = (int)minf(kb * 16 + d, 22), s = (int)minf(kb * 16 * (1 - dark) + d, 22);
+            q->kb = (uint8_t)b, q->dark = (uint8_t)s;
+            q->ka = (uint8_t)minf(ka * 16 + d, 30 - b);
+        }
+}
+
+void stage_draw(uint16_t* fb, const stage_frame_t* f) {
+    if (!S.ready) return;
+    S.fb = fb, S.f = f;
+    const float sy = sinf(f->cam.yaw), cy = cosf(f->cam.yaw), sp = sinf(f->cam.pitch), cp = cosf(f->cam.pitch);
+    const float R[3][3] = {{cy, 0, -sy}, {-sp * sy, cp, -sp * cy}, {cp * sy, sp, cp * cy}};
+    memcpy(S.R, R, sizeof(R));
+    const float px = f->cam.focal * HALF_W * 16;
+    for (int j = 0; j < 3; j++) S.P[0][j] = R[0][j] * px, S.P[1][j] = -R[1][j] * px, S.P[2][j] = R[2][j];
+    S.kx = 1.0f / f->cam.focal, S.ky = HALF_H / HALF_W / f->cam.focal;
+    S.nx = sqrtf(1 + S.kx * S.kx), S.ny = sqrtf(1 + S.ky * S.ky);
+    const float* sun = f->light.sun;
+    S.most_night     = minf((f->light.ambient + sqrtf(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2])) * 4096.0f + 64, 28.0f * 256);
+    S.most_fire      = 29.0f * 256 - S.most_night;
+    lights(f->set->ka[0], f->set->kb[0], f->set->shadow);
+
+    for (int i = 0; i < f->set->ntex && i < ACTOR_TEX; i++) take_texture(i, &f->set->tex[i]);
+
+    int   n = 0;
+    float z;
+    for (int i = 0; i < f->nactors && n < MAX_ITEMS; i++) {
+        const stage_actor_t* a = f->actors[i];
+        const float          dx = a->pos[0] - f->cam.pos[0], dz = a->pos[2] - f->cam.pos[2];
+        sort_key[i] = dx * dx + dz * dz, S.item[n++] = i;
+    }
+    for (int i = 0; i < f->set->nchunks && n < MAX_ITEMS; i++) {
+        const stage_chunk_t* c = &f->set->chunks[i];
+        if (c->mode != STAGE_SKY && !in_sight(c->sphere, c->sphere[3], &z)) continue;
+        const float dx = c->sphere[0] - f->cam.pos[0], dz = c->sphere[2] - f->cam.pos[2];
+        sort_key[f->nactors + i] = dx * dx + dz * dz + (c->mode == STAGE_OPAQUE ? 0.0f : c->mode * 1e5f + 1e5f);
+        S.item[n++]              = f->nactors + i;
+    }
+    for (int i = 0; i * CARDS_ITEM < f->set->ncards && n < MAX_ITEMS; i++) {
+        sort_key[f->nactors + f->set->nchunks + i] = 4e4f;  // after what stands, before the ground
+        S.item[n++]                                = f->nactors + f->set->nchunks + i;
+    }
+    for (int i = 1; i < n; i++) {
+        const int   it = S.item[i];
+        const float d  = sort_key[it];
+        int         j  = i;
+        for (; j > 0 && sort_key[S.item[j - 1]] > d; j--) S.item[j] = S.item[j - 1];
+        S.item[j] = it;
+    }
+    S.nitems = n, S.next_item = 0;
+    for (int c = 0; c < CORES; c++) {
+        core_t* k = &S.core[c];
+        k->ntris = k->nrefs = k->nshades = 0;
+        k->pixels = k->triangles = 0;
+        memset(k->count, 0, sizeof(k->count));
+        memset(&k->st, 0, sizeof(k->st));
+    }
+    S.water = 0;
+    float pond[3];
+    to_camera(f->set->pond, pond);
+    S.pond_iw = (int32_t)(DEPTH * (pond[2] > NEAR_Z ? 1.0f / pond[2] : 0.4f));
+    place_sparks(f->parts, f->nparts);
+
+    meter_lap(M_SORT);
+    uint64_t t0 = now();
+    if (S.start) S.start(phase_setup_1);
+    core_setup(&S.core[0]);
+    S.core[0].us = (uint32_t)(now() - t0);
+    if (S.start) S.join();
+    else phase_setup_1();
+
+    meter_lap(M_NONE);
+    S.next_tile = 0;
+    t0          = now();
+    if (S.start) S.start(phase_tiles_1);
+    draw_tiles(&S.core[0]);
+    S.core[0].us += (uint32_t)(now() - t0);
+    if (S.start) S.join();
+    else phase_tiles_1();
+
+    meter_lap(M_NONE);
+    t0 = now();
+    if (S.water) {
+        find_shore();
+        if (S.start) S.start(phase_mirror_1);
+        mirror(0, DEMO_W / 2);
+        meter_lap(M_MIRROR);
+        if (S.start) S.join();
+        else phase_mirror_1();
+    }
+    S.mirror_us = (uint32_t)(now() - t0);
+}
