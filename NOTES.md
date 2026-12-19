@@ -328,8 +328,9 @@ the SD card: `/sd/apps/com.annejan.ponycamp2027`, with its data in
 The human, after seeing Quake 3 and Unreal on the badge: "look a lot more
 impressive than our demo", then "you go right ahead", "also make it a
 story", "also making new ACE step music that fits better", "the fireworks
-add nothing imo . . let's do without in the storyline". Branch `campfire`,
-not pushed. The old show is still in the program, and is what starts when
+add nothing imo . . let's do without in the storyline". Made on branch
+`campfire`, in master since v0.2.36 (build 36). The data for the card:
+https://annejan.com/media/ponycamp2027.zip. The old show is still in the program, and is what starts when
 `/sd/ponycamp/story/set.bin` is not there; its pictures are unchanged
 (nine stills, byte for byte).
 

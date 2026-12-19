@@ -1,11 +1,11 @@
 {
   "name": "PonyCamp demo 2027",
-  "description": "A real-time 3D invitation to PonyCamp 2027 (12-15 August) by deFEEST - the pony field at sunset and at night with the campfire and fireworks. Its song and models load from /sd/ponycamp on the SD card.",
+  "description": "The Shy Pony - a real-time 3D story and the invitation to PonyCamp 2027 (12-15 August) by deFEEST. One night in the pony field with a campfire and a song. Its song and models load from /sd/ponycamp/story on the SD card.",
   "repository_url": "https://github.com/annejan/ponycamp-demo-2027",
   "categories": [
     "demos"
   ],
-  "version": "0.1.20",
+  "version": "0.2.36",
   "icon": {
     "16x16": "icon16.png",
     "32x32": "icon32.png",
@@ -19,7 +19,7 @@
       "targets": [
         "tanmatsu"
       ],
-      "revision": 20,
+      "revision": 36,
       "bsp_version": 2,
       "type": "appfs",
       "executable": "ponycamp.bin"
