@@ -8,3 +8,6 @@ data/
 .IDF_PATH
 badgelink/
 desktop/r3d.o
+desktop/story
+desktop/*.o
+__pycache__/

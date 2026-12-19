@@ -1,0 +1,24 @@
+// SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+// SPDX-License-Identifier: MIT
+//
+// "The shy pony": the story of one night in the pony field, with light baked
+// by Cycles (tools/camp). In step with one song, data/story/music.wav.
+
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+struct ov_frame_s;
+
+// What it is made of. Only the set is a must; each blob stays in memory,
+// 64-byte aligned. The dark is not needed any more when the dawn comes
+// (camp_dark_done), so on the badge they can share one piece of memory.
+enum { CAMP_SET, CAMP_DARK, CAMP_DAWN, CAMP_CREW, CAMP_LOGO, CAMP_FILES };
+// 0, or -1 with a message in camp_error()
+int         camp_load(int what, uint8_t* blob, size_t size);
+const char* camp_error(void);
+uint32_t    camp_length_ms(void);
+int         camp_dark_done(uint32_t t_ms);
+void        camp_render(uint16_t* fb, uint32_t t_ms);
+void        camp_overlay(struct ov_frame_s* f, uint32_t t_ms);

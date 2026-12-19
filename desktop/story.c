@@ -1,0 +1,174 @@
+// SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+// SPDX-License-Identifier: MIT
+//
+// Desktop build of the story (src/camp.c): the same C code as on the badge.
+//
+//   story [--at MS --shot out.ppm] [--video FPS [--from MS] [--to MS]] [--bench] [--mute]
+//
+// Without an option: a window with the music. --video writes raw RGB565
+// pictures of 800x480 to stdout, for ffmpeg. --bench times every 100 ms of it.
+
+#include <SDL2/SDL.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "camp.h"
+#include "demo.h"
+#include "music.h"
+#include "overlay.h"
+#include "render.h"
+
+static uint8_t* read_file(const char* path, size_t* size) {
+    FILE* f = fopen(path, "rb");
+    if (f == NULL) return NULL;
+    fseek(f, 0, SEEK_END);
+    *size = (size_t)ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t* data = aligned_alloc(64, (*size + 63) & ~(size_t)63);
+    if (data != NULL && fread(data, 1, *size, f) != *size) {
+        free(data);
+        data = NULL;
+    }
+    fclose(f);
+    return data;
+}
+
+static void audio_cb(void* ud, Uint8* stream, int len) {
+    (void)ud;
+    music_fill((int16_t*)stream, len / 4);
+}
+static void* music_reader(void* arg) {
+    (void)arg;
+    for (;;) {
+        if (!music_pump()) SDL_Delay(10);
+    }
+    return NULL;
+}
+
+static pthread_t worker;
+static void*     worker_run(void* fn) {
+    ((void (*)(void))fn)();
+    return NULL;
+}
+static void worker_start(void (*fn)(void)) {
+    pthread_create(&worker, NULL, worker_run, (void*)fn);
+}
+static void worker_join(void) {
+    pthread_join(worker, NULL);
+}
+static uint64_t clock_us(void) {
+    return SDL_GetPerformanceCounter() * 1000000 / SDL_GetPerformanceFrequency();
+}
+
+static uint16_t   fb[DEMO_W * DEMO_H];
+static uint16_t   panel[OV_W * OV_H];
+static ov_frame_t ov;
+
+static void picture(uint32_t t) {
+    ov.count = 0;
+    camp_render(fb, t);
+    camp_overlay(&ov, t);
+    overlay_composite(fb, &ov, panel);
+}
+
+int main(int argc, char** argv) {
+    const char* shot = NULL;
+    uint32_t    at = 0, from = 0, to = 0;
+    int         fps = 0, bench = 0, mute = 0;
+    for (int i = 1; i < argc; i++) {
+        const int more = i + 1 < argc;
+        if (strcmp(argv[i], "--shot") == 0 && more) shot = argv[++i];
+        else if (strcmp(argv[i], "--at") == 0 && more) at = (uint32_t)atoi(argv[++i]);
+        else if (strcmp(argv[i], "--from") == 0 && more) from = (uint32_t)atoi(argv[++i]);
+        else if (strcmp(argv[i], "--to") == 0 && more) to = (uint32_t)atoi(argv[++i]);
+        else if (strcmp(argv[i], "--video") == 0 && more) fps = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--bench") == 0) bench = 1;
+        else if (strcmp(argv[i], "--mute") == 0) mute = 1;
+    }
+    // what the story is made of, data/story/...; only the set is a must
+    static const char* const names[CAMP_FILES] = {"set.bin", "dark.bin", "dawn.bin", "crew.bin", "defeest.ov"};
+    for (int i = 0; i < CAMP_FILES; i++) {
+        char   path[64];
+        size_t size = 0;
+        snprintf(path, sizeof(path), "data/story/%s", names[i]);
+        uint8_t* data = read_file(path, &size);
+        if ((data == NULL || camp_load(i, data, size) != 0) && (i == CAMP_SET || data != NULL)) {
+            fprintf(stderr, "%s: %s\n", path, data ? camp_error() : "cannot read it");
+            if (i == CAMP_SET) return 1;
+        }
+    }
+    render_set_clock(clock_us);
+    render_set_worker(worker_start, worker_join);
+
+    if (shot != NULL) {
+        picture(at);
+        FILE* f = fopen(shot, "wb");
+        if (f == NULL) return 1;
+        fprintf(f, "P6\n%d %d\n255\n", OV_W, OV_H);
+        for (int i = 0; i < OV_W * OV_H; i++) {
+            const uint16_t c      = panel[i];
+            const uint8_t  rgb[3] = {(uint8_t)((c >> 11) * 255 / 31), (uint8_t)(((c >> 5) & 63) * 255 / 63), (uint8_t)((c & 31) * 255 / 31)};
+            fwrite(rgb, 1, 3, f);
+        }
+        fclose(f);
+        printf("%u triangles, %u pixels drawn\n", (unsigned)render_triangles_drawn(), (unsigned)render_pixels_drawn());
+        return 0;
+    }
+    if (to == 0) to = camp_length_ms();
+    if (fps > 0) {
+        for (uint32_t f = 0;; f++) {
+            const uint32_t t = from + (uint32_t)((uint64_t)f * 1000 / (unsigned)fps);
+            if (t >= to) return 0;
+            picture(t);
+            if (fwrite(panel, 1, sizeof(panel), stdout) != sizeof(panel)) return 1;
+        }
+    }
+    if (bench) {
+        double   worst = 0, all = 0;
+        uint32_t n = 0, worst_at = 0;
+        uint64_t pix = 0, tris = 0;
+        for (uint32_t t = from; t < to; t += 100, n++) {
+            const uint64_t a = clock_us();
+            camp_render(fb, t);
+            const double ms = (clock_us() - a) / 1000.0;
+            all += ms, pix += render_pixels_drawn(), tris += render_triangles_drawn();
+            if (ms > worst) worst = ms, worst_at = t;
+        }
+        printf("BENCH story: %.2f ms a frame, worst %.2f at %u ms, %llu triangles, %llu pixels\n", all / n, worst, (unsigned)worst_at,
+               (unsigned long long)(tris / n), (unsigned long long)(pix / n));
+        return 0;
+    }
+
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) return 1;
+    SDL_Window*   win = SDL_CreateWindow("PonyCamp 2027", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, OV_W, OV_H, 0);
+    SDL_Renderer* ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_PRESENTVSYNC);
+    SDL_Texture*  tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, OV_W, OV_H);
+    int           music = 0;
+    if (!mute && music_open("data/story/music.wav", 44100)) {
+        while (music_pump()) {
+        }
+        pthread_t     reader;
+        SDL_AudioSpec want = {.freq = 44100, .format = AUDIO_S16SYS, .channels = 2, .samples = 1024, .callback = audio_cb};
+        pthread_create(&reader, NULL, music_reader, NULL);
+        if (SDL_OpenAudio(&want, NULL) == 0) SDL_PauseAudio(0), music = 1;
+    }
+    const uint32_t start = SDL_GetTicks();
+    for (;;) {
+        SDL_Event e;
+        while (SDL_PollEvent(&e))
+            if (e.type == SDL_QUIT || (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE)) {
+                SDL_Quit();
+                return 0;
+            }
+        const uint32_t t = music ? music_ms() : SDL_GetTicks() - start + from;
+        if (t >= camp_length_ms()) break;
+        picture(t);
+        SDL_UpdateTexture(tex, NULL, panel, OV_W * 2);
+        SDL_RenderCopy(ren, tex, NULL, NULL);
+        SDL_RenderPresent(ren);
+    }
+    SDL_Quit();
+    return 0;
+}

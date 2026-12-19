@@ -64,6 +64,10 @@ static void* fast_alloc(size_t n) {
 #define MAX_TRIS  12000  // set up, per core
 #define MAX_BINS  60000  // triangle-in-tile entries, per core
 #define MAX_VERTS 8192   // of one mesh
+#define MAX_CHUNKS 96
+#define CARDS_ITEM 32  // cards in one piece of work
+#define MAX_CARDS  1024
+#define MAX_ITEMS  (RENDER_MAX_OBJECTS + MAX_CHUNKS + MAX_CARDS / CARDS_ITEM)
 #define FAST_VERTS 768   // of one mesh, in internal RAM (2 x 52K)
 
 // ------------------------------------------------------------------ state
@@ -91,7 +95,20 @@ typedef struct {
     int16_t         bx0, by0, bx1, by1;  // pixels, included
     uint8_t         plain;               // light exactly 1, no fog: the texel as it is
     uint8_t         flat;                // small: one light and fog for the whole triangle
+    uint8_t         mode;                // 0: lit per pixel; else 1 + RENDER_OPAQUE...
+    const render_tex_t* bt;              // the baked ones' texture
+    float           rho;                 // texels to a pixel at 1 m
+    int16_t         k[6];                // 8.8: the night's RGB, the fire's
 } tri_t;
+
+// A triangle of a shadow on the ground
+typedef struct {
+    float   ea[3], eb[3], ec[3];
+    int16_t bx0, by0, bx1, by1;
+    uint8_t dark;
+} shade_t;
+#define MAX_SHADES 2500  // per core
+#define WATER_KEY  0xF81F  // marks water in the picture until reflect() fills it in
 
 // A triangle under FLAT_AREA pixels gets one light and fog, the average of
 // its corners: its rows then need no light set up and its pixels no light
@@ -113,6 +130,10 @@ typedef struct {
     uint32_t  pixels, triangles, us;
     uint16_t* tile_colour;         // TILE_W x TILE_H, internal RAM
     float*    tile_depth;
+    uint8_t*  tile_mask;           // the shadows on the ground
+    shade_t*  shades;
+    int       nshades;
+    int       water_y0, water_y1;  // rows with water in them
 } core_t;
 
 static struct {
@@ -122,7 +143,7 @@ static struct {
     uint16_t*                fb;
     const render_obj_t*      objs;
     int                      count;
-    int                      order[RENDER_MAX_OBJECTS];  // near first
+    int                      order[MAX_ITEMS];  // near first
     const render_light_t*    light;
     const render_particle_t* parts;
     int                      nparts;
@@ -130,7 +151,12 @@ static struct {
     float                    cam_pos[3];     // metres
     float                    focal;          // 1.0 = small3dlib's 512
     volatile int             next_tile;
-    int                      obj_first[CORES], obj_last[CORES];  // in `order`
+    const render_set_t*      set;
+    const render_glow_t*     glow;
+    // the work of the first phase: objects, then the set's chunks, then its
+    // cards in groups; both cores take from it, near first
+    int                      nitems;
+    volatile int             next_item;
     // per object, worked out once a frame (render_frame): its rotation, and
     // the mesh drawn (a LOD), or NULL when it is out of sight
     float                    obj_A[RENDER_MAX_OBJECTS][3][3];
@@ -186,6 +212,9 @@ static int init(void) {
         k->verts_fast  = fast_alloc(sizeof(vert_t) * FAST_VERTS);
         k->tile_colour = fast_alloc(sizeof(uint16_t) * TILE_W * TILE_H);
         k->tile_depth  = fast_alloc(sizeof(float) * TILE_W * TILE_H);
+        k->tile_mask   = fast_alloc(TILE_W * TILE_H);
+        k->shades      = big_alloc(sizeof(shade_t) * MAX_SHADES);
+        if (!k->tile_mask || !k->shades) return -1;
         if (!k->tris || !k->bbox || !k->bin_index || !k->verts || !k->verts_fast || !k->tile_colour || !k->tile_depth)
             return -1;
     }
@@ -413,6 +442,7 @@ static HOT void setup(core_t* k, const vert_t* p0, const vert_t* p1, const vert_
         }
     }
     t->plain       = (uint8_t)plain;
+    t->mode        = 0;
     t->tex         = m->texels;
     t->tex_mask_u  = (uint16_t)(m->tex_w - 1);
     t->tex_shift_v = (uint16_t)(31 - __builtin_clz(m->tex_w));
@@ -455,6 +485,7 @@ static void object_triangles(core_t* k, const render_obj_t* o, const demo_mesh_t
 }
 
 static uint64_t now(void);
+static HOT void object_shadow(core_t* k, int index);
 
 static HOT void object_vertices(core_t* k, int index) {
     const uint64_t      t0 = now();
@@ -698,6 +729,472 @@ static inline uint16_t add565(uint16_t a, uint32_t r, uint32_t g, uint32_t b) {
     return (uint16_t)(r << 11 | g << 5 | b);
 }
 
+
+// ------------------------------------------------------------ the baked set
+
+// One baked triangle: the edges and the planes of 1/w, u/w and v/w only
+static HOT void setup_baked(core_t* k, const vert_t* p0, const vert_t* p1, const vert_t* p2, const render_tex_t* tex,
+                            int mode, int cull, float density, const int16_t light[6]) {
+    float area = (p1->sx - p0->sx) * (p2->sy - p0->sy) - (p2->sx - p0->sx) * (p1->sy - p0->sy);
+    if (area > 0.0f) {
+        if (cull) return;
+        const vert_t* t = p1;
+        p1               = p2;
+        p2               = t;
+        area             = -area;
+    }
+    if (area > -1e-6f) return;
+    const float bx0 = fminf(p0->sx, fminf(p1->sx, p2->sx)), bx1 = fmaxf(p0->sx, fmaxf(p1->sx, p2->sx));
+    const float by0 = fminf(p0->sy, fminf(p1->sy, p2->sy)), by1 = fmaxf(p0->sy, fmaxf(p1->sy, p2->sy));
+    if (bx1 < 0.0f || by1 < 0.0f || bx0 >= DEMO_W || by0 >= DEMO_H) return;
+    if (k->ntris >= MAX_TRIS) return;
+    tri_t*         t    = &k->tris[k->ntris];
+    const vert_t*  v[3] = {p0, p2, p1};
+    for (int e = 0; e < 3; e++) {
+        const vert_t* a = v[e];
+        const vert_t* b = v[e == 2 ? 0 : e + 1];
+        t->ea[e]         = a->sy - b->sy;
+        t->eb[e]         = b->sx - a->sx;
+        t->ec[e]         = a->sx * b->sy - a->sy * b->sx;
+        t->inv_a[e]      = t->ea[e] != 0.0f ? 1.0f / t->ea[e] : 0.0f;
+    }
+    const float dx1 = p1->sx - p0->sx, dy1 = p1->sy - p0->sy, dx2 = p2->sx - p0->sx, dy2 = p2->sy - p0->sy;
+    const float inv   = -1.0f / area;
+    const float a0[3] = {p0->iw, p0->u * p0->iw, p0->v * p0->iw};
+    const float a1[3] = {p1->iw, p1->u * p1->iw, p1->v * p1->iw};
+    const float a2[3] = {p2->iw, p2->u * p2->iw, p2->v * p2->iw};
+    const float w     = dx1 * dy2 - dx2 * dy1;  // signed
+    const float iv    = w != 0.0f ? 1.0f / w : inv;
+    t->x0 = p0->sx;
+    t->y0 = p0->sy;
+    for (int i = 0; i < 3; i++) {
+        const float d1 = a1[i] - a0[i], d2 = a2[i] - a0[i];
+        t->a0[i]       = a0[i];
+        t->ax[i]       = (d1 * dy2 - d2 * dy1) * iv;
+        t->ay[i]       = (d2 * dx1 - d1 * dx2) * iv;
+    }
+    t->mode = (uint8_t)(1 + mode);
+    t->bt   = tex;
+    t->rho  = density / (R.focal * HALF_W);
+    if (light) memcpy(t->k, light, sizeof(t->k));
+    t->bx0      = (int16_t)(bx0 > 0.0f ? (int)bx0 : 0);
+    t->by0      = (int16_t)(by0 > 0.0f ? (int)by0 : 0);
+    t->bx1      = (int16_t)(bx1 < DEMO_W - 2 ? (int)bx1 + 1 : DEMO_W - 1);
+    t->by1      = (int16_t)(by1 < DEMO_H - 2 ? (int)by1 + 1 : DEMO_H - 1);
+    int16_t* bb = k->bbox[k->ntris];
+    bb[0] = t->bx0, bb[1] = t->by0, bb[2] = t->bx1, bb[3] = t->by1;
+    k->ntris++;
+}
+
+static HOT void tri_baked(core_t* k, const vert_t* a, const vert_t* b, const vert_t* c, const render_tex_t* tex, int mode,
+                          int cull, float density, const int16_t light[6]) {
+    const int in = a->in + b->in + c->in;
+    if (in == 3) {
+        setup_baked(k, a, b, c, tex, mode, cull, density, light);
+        return;
+    }
+    if (in == 0) return;
+    const vert_t* vs[3] = {a, b, c};
+    vert_t        poly[4];
+    int           n = 0;
+    for (int i = 0; i < 3; i++) {
+        const vert_t* va = vs[i];
+        const vert_t* vb = vs[(i + 1) % 3];
+        if (va->in) poly[n++] = *va;
+        if (va->in != vb->in) {
+            const float t = (NEAR_Z - va->z) / (vb->z - va->z);
+            vert_t*     o = &poly[n++];
+            o->x = va->x + (vb->x - va->x) * t, o->y = va->y + (vb->y - va->y) * t, o->z = NEAR_Z;
+            o->u = va->u + (vb->u - va->u) * t, o->v = va->v + (vb->v - va->v) * t;
+        }
+    }
+    for (int i = 0; i < n; i++) project(&poly[i]);
+    for (int i = 2; i < n; i++) setup_baked(k, &poly[0], &poly[i - 1], &poly[i], tex, mode, cull, density, light);
+}
+
+static inline int16_t fix88(float v) {
+    return (int16_t)(v < 0.0f ? 0 : v > 8.0f ? 2048 : (int)(v * 256.0f));
+}
+
+static int chunk_visible(const render_chunk_t* c) {
+    if (c->mode == RENDER_SKY) return 1;
+    float p[3];
+    to_camera(c->sphere, p);
+    const float r  = c->sphere[3];
+    const float kx = 1.0f / R.focal, ky = (HALF_H / HALF_W) / R.focal;
+    if (p[2] < NEAR_Z - r) return 0;
+    const float nx = r * sqrtf(1 + kx * kx), ny = r * sqrtf(1 + ky * ky);
+    return !(p[0] - kx * p[2] > nx || -p[0] - kx * p[2] > nx || p[1] - ky * p[2] > ny || -p[1] - ky * p[2] > ny);
+}
+
+static HOT void chunk_item(core_t* k, const render_chunk_t* c) {
+    const uint64_t t0 = now();
+    const render_set_t* S = R.set;
+    vert_t*        vs = c->nv <= FAST_VERTS ? k->verts_fast : k->verts;
+    // the sky goes with the camera: it is far away
+    const float o[3] = {c->mode == RENDER_SKY ? 0 : R.cam_pos[0], c->mode == RENDER_SKY ? 0 : R.cam_pos[1],
+                        c->mode == RENDER_SKY ? 0 : R.cam_pos[2]};
+    const float kf = R.focal * HALF_W;
+    for (int i = 0; i < c->nv; i++) {
+        const float* p = &c->verts[i * 5];
+        const float  x = p[0] - o[0], y = p[1] - o[1], z = p[2] - o[2];
+        vert_t*      v = &vs[i];
+        v->x           = R.cam_rot[0][0] * x + R.cam_rot[0][1] * y + R.cam_rot[0][2] * z;
+        v->y           = R.cam_rot[1][0] * x + R.cam_rot[1][1] * y + R.cam_rot[1][2] * z;
+        v->z           = R.cam_rot[2][0] * x + R.cam_rot[2][1] * y + R.cam_rot[2][2] * z;
+        v->u           = p[3];
+        v->v           = p[4];
+        v->in          = v->z >= NEAR_Z;
+        if (v->in) {
+            const float iw = 1.0f / v->z;
+            v->iw          = iw;
+            v->sx          = HALF_W + v->x * kf * iw;
+            v->sy          = HALF_H - v->y * kf * iw;
+        }
+    }
+    const uint64_t t1 = now();
+    int16_t        light[6];
+    for (int i = 0; i < 3; i++) {
+        light[i]     = fix88(c->mode == RENDER_SKY ? S->sky[i] : S->ka[i]);
+        light[3 + i] = fix88(S->kb[i]);
+    }
+    const uint16_t* ix = c->tris;
+    for (int i = 0; i < c->nt; i++, ix += 3)
+        tri_baked(k, &vs[ix[0]], &vs[ix[1]], &vs[ix[2]], c->tex, c->mode, !c->two_sided, c->density, light);
+    k->stats.verts += c->nv;
+    k->stats.vert_us += (uint32_t)(t1 - t0);
+    k->stats.tri_us += (uint32_t)(now() - t1);
+}
+
+#define CARD_FAR 11.0f
+static HOT void card_item(core_t* k, int first, int last) {
+    const uint64_t      t0 = now();
+    const render_set_t* S  = R.set;
+    const float         kf = R.focal * HALF_W;
+    for (int i = first; i < last; i++) {
+        const render_card_t* q = &S->cards[i];
+        float                c[3];
+        to_camera(q->pos, c);
+        if (c[2] < NEAR_Z + 0.15f || c[2] > CARD_FAR) continue;
+        if (fabsf(c[0]) > c[2] / R.focal + q->w) continue;
+        // upright in the world, its width along the camera's x: the corners
+        // are the foot and the top, half a width to each side
+        const float ux[3] = {R.cam_rot[0][1], R.cam_rot[1][1], R.cam_rot[2][1]};  // the world's up, for the camera
+        const float hw = q->w * 0.5f;
+        vert_t      v[4];
+        for (int j = 0; j < 4; j++) {
+            const float up = j >= 2 ? q->h : 0.0f, sd = (j == 1 || j == 2 ? hw : -hw) + (j >= 2 ? q->lean : 0.0f);
+            v[j].x  = c[0] + ux[0] * up + sd;
+            v[j].y  = c[1] + ux[1] * up;
+            v[j].z  = c[2] + ux[2] * up;
+            v[j].in = v[j].z >= NEAR_Z;
+            v[j].u  = j == 1 || j == 2 ? q->u1 : q->u0;
+            v[j].v  = j >= 2 ? q->v0 : q->v1;
+            if (v[j].in) {
+                v[j].iw = 1.0f / v[j].z;
+                v[j].sx = HALF_W + v[j].x * kf * v[j].iw;
+                v[j].sy = HALF_H - v[j].y * kf * v[j].iw;
+            }
+        }
+        int16_t light[6];
+        for (int j = 0; j < 3; j++) {
+            light[j]     = fix88(q->k[j] * S->ka[j]);
+            light[3 + j] = fix88(q->k[3 + j] * S->kb[j]);
+        }
+        const float density = (q->u1 - q->u0) / q->w;
+        tri_baked(k, &v[0], &v[1], &v[2], S->card_tex, RENDER_CUTOUT, 0, density, light);
+        tri_baked(k, &v[0], &v[2], &v[3], S->card_tex, RENDER_CUTOUT, 0, density, light);
+        k->stats.verts += 4;
+    }
+    k->stats.vert_us += (uint32_t)(now() - t0);
+}
+
+// The shadow an object's mesh throws from R.set->shadow_from on the ground
+static HOT void object_shadow(core_t* k, int index) {
+    const render_obj_t* o = &R.objs[index];
+    const demo_mesh_t*  m = o->mesh;
+    while (m->triangle_count > 260 && m->lod[0] != NULL) m = m->lod[0];
+    if (m->vertex_count > MAX_VERTS) return;
+    const float  sc = o->scale / UNIT / UNIT;
+    const float(*A)[3] = R.obj_A[index];
+    const float* L  = R.set->shadow_from;
+    vert_t*      vs = m->vertex_count <= FAST_VERTS ? k->verts_fast : k->verts;
+    const float  px = o->pos[0] / UNIT, py = o->pos[1] / UNIT, pz = o->pos[2] / UNIT;
+    for (uint32_t i = 0; i < m->vertex_count; i++) {
+        const int32_t* p = &m->vertices[i * 3];
+        const float    l[3] = {p[0] * sc, p[1] * sc, p[2] * sc};
+        const float    x = px + A[0][0] * l[0] + A[0][1] * l[1] + A[0][2] * l[2];
+        const float    y = py + A[1][0] * l[0] + A[1][1] * l[1] + A[1][2] * l[2];
+        const float    z = pz + A[2][0] * l[0] + A[2][1] * l[1] + A[2][2] * l[2];
+        float          d = L[1] - y;
+        if (d < 0.35f) d = 0.35f;
+        const float t    = L[1] / d;
+        const float w[3] = {L[0] + (x - L[0]) * t, 0.0f, L[2] + (z - L[2]) * t};
+        float       c[3];
+        to_camera(w, c);
+        vert_t* v = &vs[i];
+        v->x = c[0], v->y = c[1], v->z = c[2];
+        v->in = c[2] >= NEAR_Z;
+        if (v->in) project(v);
+    }
+    const uint8_t dark = (uint8_t)(R.set->shadow * 255.0f);
+    for (uint32_t i = 0; i < m->triangle_count && k->nshades < MAX_SHADES; i++) {
+        const uint16_t* ix = &m->triangles[i * 3];
+        const vert_t*   a = &vs[ix[0]], *b = &vs[ix[1]], *c = &vs[ix[2]];
+        if (!(a->in && b->in && c->in)) continue;
+        const float area = (b->sx - a->sx) * (c->sy - a->sy) - (c->sx - a->sx) * (b->sy - a->sy);
+        if (area >= -0.5f) continue;  // the side away from the light covers the same ground
+        const float bx0 = fminf(a->sx, fminf(b->sx, c->sx)), bx1 = fmaxf(a->sx, fmaxf(b->sx, c->sx));
+        const float by0 = fminf(a->sy, fminf(b->sy, c->sy)), by1 = fmaxf(a->sy, fmaxf(b->sy, c->sy));
+        if (bx1 < 0 || by1 < 0 || bx0 >= DEMO_W || by0 >= DEMO_H) continue;
+        shade_t*      s    = &k->shades[k->nshades++];
+        const vert_t* v[3] = {a, c, b};
+        for (int e = 0; e < 3; e++) {
+            const vert_t* p = v[e];
+            const vert_t* q = v[e == 2 ? 0 : e + 1];
+            s->ea[e] = p->sy - q->sy, s->eb[e] = q->sx - p->sx, s->ec[e] = p->sx * q->sy - p->sy * q->sx;
+        }
+        s->bx0  = (int16_t)(bx0 > 0 ? (int)bx0 : 0);
+        s->by0  = (int16_t)(by0 > 0 ? (int)by0 : 0);
+        s->bx1  = (int16_t)(bx1 < DEMO_W - 1 ? (int)bx1 : DEMO_W - 1);
+        s->by1  = (int16_t)(by1 < DEMO_H - 1 ? (int)by1 : DEMO_H - 1);
+        s->dark = dark;
+    }
+}
+
+static HOT void draw_shades(core_t* k, int tx0, int ty0) {
+    memset(k->tile_mask, 0, TILE_W * TILE_H);
+    for (int c = 0; c < CORES; c++) {
+        const core_t* src = &R.core[c];
+        for (int i = 0; i < src->nshades; i++) {
+            const shade_t* s = &src->shades[i];
+            if (s->bx0 >= tx0 + TILE_W || s->bx1 < tx0 || s->by0 >= ty0 + TILE_H || s->by1 < ty0) continue;
+            const int x0 = s->bx0 > tx0 ? s->bx0 : tx0, x1 = s->bx1 < tx0 + TILE_W - 1 ? s->bx1 : tx0 + TILE_W - 1;
+            const int y0 = s->by0 > ty0 ? s->by0 : ty0, y1 = s->by1 < ty0 + TILE_H - 1 ? s->by1 : ty0 + TILE_H - 1;
+            for (int y = y0; y <= y1; y++) {
+                uint8_t*    row = k->tile_mask + (y - ty0) * TILE_W - tx0;
+                const float py = y + 0.5f, px = x0 + 0.5f;
+                float       e0 = s->ea[0] * px + s->eb[0] * py + s->ec[0], e1 = s->ea[1] * px + s->eb[1] * py + s->ec[1],
+                      e2 = s->ea[2] * px + s->eb[2] * py + s->ec[2];
+                for (int x = x0; x <= x1; x++, e0 += s->ea[0], e1 += s->ea[1], e2 += s->ea[2])
+                    if (e0 >= 0 && e1 >= 0 && e2 >= 0) row[x] = s->dark;
+            }
+        }
+    }
+}
+
+// Between two texels, each pixel takes one or the other by its place in a
+// 4x4 pattern: with the panel's doubling it looks like a smooth picture
+static const int32_t soft_u[4][4] = {
+    {-30720, 2048, -22528, 10240}, {18432, -14336, 26624, -6144}, {-18432, 14336, -26624, 6144}, {30720, -2048, 22528, -10240}};
+static const int32_t soft_v[4][4] = {
+    {-10240, 22528, -2048, 30720}, {6144, -26624, 14336, -18432}, {-6144, 26624, -14336, 18432}, {10240, -22528, 2048, -30720}};
+
+static inline __attribute__((always_inline)) void fill_baked(core_t* k, const tri_t* t, int tx0, int ty0, const int mode) {
+    const int x_lo = tx0, x_hi = tx0 + TILE_W - 1 < DEMO_W - 1 ? tx0 + TILE_W - 1 : DEMO_W - 1;
+    const int y_lo = t->by0 > ty0 ? t->by0 : ty0;
+    int       y_hi = t->by1 < ty0 + TILE_H - 1 ? t->by1 : ty0 + TILE_H - 1;
+    int       drawn = 0;
+    const render_tex_t* tex = t->bt;
+    const int32_t ar = t->k[0], ag = t->k[1], ab = t->k[2], br = t->k[3], bg = t->k[4], bb = t->k[5];
+    const float   diw = t->ax[P_IW], duw = t->ax[P_UW], dvw = t->ax[P_VW];
+    static const int bayer4[4][4] = {{8, 136, 40, 168}, {200, 72, 232, 104}, {56, 184, 24, 152}, {248, 120, 216, 88}};
+    for (int y = y_lo; y <= y_hi; y++) {
+        const float py = y + 0.5f;
+        float       lo = x_lo + 0.5f, hi = x_hi + 0.5f;
+        int         empty = 0;
+        for (int e = 0; e < 3; e++) {
+            const float rest = t->eb[e] * py + t->ec[e];
+            if (t->ea[e] > 0.0f) {
+                const float b = -rest * t->inv_a[e];
+                if (b > lo) lo = b;
+            } else if (t->ea[e] < 0.0f) {
+                const float b = -rest * t->inv_a[e];
+                if (b < hi) hi = b;
+            } else if (rest < 0.0f) {
+                empty = 1;
+            }
+        }
+        if (empty || hi < lo) continue;
+        const float lo5 = lo - 0.5f, hi5 = hi - 0.5f;
+        int         xs  = (int)lo5;
+        if ((float)xs < lo5) xs++;
+        int xe = (int)hi5;
+        if (xs < x_lo) xs = x_lo;
+        if (xe > x_hi) xe = x_hi;
+        if (xs > xe) continue;
+        uint16_t* crow = k->tile_colour + (y - ty0) * TILE_W - tx0;
+        float*    zrow = k->tile_depth + (y - ty0) * TILE_W - tx0;
+        const float fx = xs + 0.5f - t->x0, fy = py - t->y0;
+        float       iw = t->a0[P_IW] + t->ax[P_IW] * fx + t->ay[P_IW] * fy;
+        if (mode == RENDER_WATER) {
+            for (int x = xs; x <= xe; x++, iw += diw) {
+                if (iw > zrow[x]) zrow[x] = iw, crow[x] = WATER_KEY, drawn++;
+            }
+            if (y < k->water_y0) k->water_y0 = y;
+            if (y > k->water_y1) k->water_y1 = y;
+            continue;
+        }
+        const uint8_t* mrow = k->tile_mask + (y - ty0) * TILE_W - tx0;
+        const int*     dith = bayer4[y & 3];
+        const int32_t *su = soft_u[y & 3], *sv = soft_v[y & 3];
+        float          uw = t->a0[P_UW] + t->ax[P_UW] * fx + t->ay[P_UW] * fy;
+        float          vw = t->a0[P_VW] + t->ax[P_VW] * fx + t->ay[P_VW] * fy;
+        float          w0 = 1.0f / iw;
+        int32_t        u = (int32_t)(uw * w0 * 65536.0f), v = (int32_t)(vw * w0 * 65536.0f);
+        for (int x = xs; x <= xe;) {
+            const int     run = xe - x + 1 < 8 ? xe - x + 1 : 8;
+            const float   iw1 = iw + diw * run;
+            const float   w1  = 1.0f / iw1;
+            const int32_t u1 = (int32_t)((uw + duw * run) * w1 * 65536.0f);
+            const int32_t v1 = (int32_t)((vw + dvw * run) * w1 * 65536.0f);
+            const int32_t du = run == 8 ? (u1 - u) >> 3 : (u1 - u) / run;
+            const int32_t dv = run == 8 ? (v1 - v) >> 3 : (v1 - v) / run;
+            // the level whose texels are about a pixel: from the exponent of
+            // the texels to a pixel, at this run's depth
+            int L = tex->first;
+            if (mode != RENDER_SKY) {
+                union { float f; uint32_t i; } e = {t->rho * w0 * 1.2f};
+                L = (int)(e.i >> 23) - 127;
+                L = L < tex->first ? tex->first : L >= tex->levels ? tex->levels - 1 : L;
+            }
+            const uint32_t wl = (uint32_t)tex->w >> L, hl = (uint32_t)tex->h >> L, um = wl - 1, tw = wl >> 2;
+            const uint32_t* px32 = tex->level[L];
+            const uint16_t* px16 = tex->level[L];
+            int32_t uu = u >> L, vv = v >> L;
+            const int32_t duu = du >> L, dvv = dv >> L;
+            for (int i = 0; i < run; i++, x++, iw += diw, uu += duu, vv += dvv) {
+                if (!(iw > zrow[x])) continue;
+                const uint32_t tu = ((uint32_t)(uu + su[x & 3]) >> 16) & um;
+                uint32_t       tv = (uint32_t)((vv + sv[x & 3]) >> 16);
+                if (tv >= hl) tv = (int32_t)tv < 0 ? 0 : hl - 1;
+                const uint32_t at = ((tv >> 2) * tw + (tu >> 2)) << 4 | (tv & 3) << 2 | (tu & 3);
+                const int32_t  d  = dith[x & 3];
+                int32_t        r, g, b;
+                if (mode == RENDER_SKY) {
+                    const uint32_t a = px16[at];
+                    r = ((int32_t)(a >> 11) * ar + d) >> 8;
+                    g = ((int32_t)((a >> 5) & 63) * ag + d) >> 8;
+                    b = ((int32_t)(a & 31) * ab + d) >> 8;
+                } else {
+                    const uint32_t a = px32[at];
+                    if (mode == RENDER_CUTOUT && a == 0) continue;
+                    int32_t cr = br, cg = bg, cb = bb;
+                    if (mode == RENDER_GROUND && mrow[x]) {
+                        const int32_t l = 256 - mrow[x];
+                        cr = cr * l >> 8, cg = cg * l >> 8, cb = cb * l >> 8;
+                    }
+                    r = ((int32_t)((a >> 11) & 31) * ar + (int32_t)(a >> 27) * cr + d) >> 8;
+                    g = ((int32_t)((a >> 5) & 63) * ag + (int32_t)((a >> 21) & 63) * cg + d) >> 8;
+                    b = ((int32_t)(a & 31) * ab + (int32_t)((a >> 16) & 31) * cb + d) >> 8;
+                }
+                r = r > 31 ? 31 : r;
+                g = g > 63 ? 63 : g;
+                b = b > 31 ? 31 : b;
+                zrow[x] = iw;
+                crow[x] = (uint16_t)(r << 11 | g << 5 | b);
+                drawn++;
+            }
+            uw += duw * run;
+            vw += dvw * run;
+            iw = iw1;
+            w0 = w1;
+            u  = u1;
+            v  = v1;
+        }
+    }
+    k->pixels += (uint32_t)drawn;
+    k->triangles++;
+}
+
+static HOT void draw_opaque(core_t* k, const tri_t* t, int x, int y) { fill_baked(k, t, x, y, RENDER_OPAQUE); }
+static HOT void draw_ground(core_t* k, const tri_t* t, int x, int y) { fill_baked(k, t, x, y, RENDER_GROUND); }
+static HOT void draw_cutout(core_t* k, const tri_t* t, int x, int y) { fill_baked(k, t, x, y, RENDER_CUTOUT); }
+static HOT void draw_skytri(core_t* k, const tri_t* t, int x, int y) { fill_baked(k, t, x, y, RENDER_SKY); }
+static HOT void draw_water(core_t* k, const tri_t* t, int x, int y) { fill_baked(k, t, x, y, RENDER_WATER); }
+
+// The water, when the picture is done: each column mirrors what stands above
+// its far shore, moved by ripples, darker, with a little of the water's own blue
+static HOT void reflect(void) {
+    int y0 = R.core[0].water_y0 < R.core[1].water_y0 ? R.core[0].water_y0 : R.core[1].water_y0;
+    int y1 = R.core[0].water_y1 > R.core[1].water_y1 ? R.core[0].water_y1 : R.core[1].water_y1;
+    if (y1 < y0) return;
+    static int16_t top[DEMO_W], shore[DEMO_W];
+    for (int x = 0; x < DEMO_W; x++) top[x] = -1;
+    int left = DEMO_W;
+    for (int y = y0; y <= y1 && left > 0; y++) {
+        const uint16_t* row = R.fb + y * DEMO_W;
+        for (int x = 0; x < DEMO_W; x++)
+            if (top[x] < 0 && row[x] == WATER_KEY) top[x] = (int16_t)y, left--;
+    }
+    // a post or a reed before the shore hides it: the highest of the neighbours
+    for (int x = 0; x < DEMO_W; x++) {
+        int best = DEMO_H;
+        for (int i = x - 9 < 0 ? 0 : x - 9; i <= x + 9 && i < DEMO_W; i++)
+            if (top[i] >= 0 && top[i] < best) best = top[i];
+        shore[x] = (int16_t)best;
+    }
+    const float t = R.set->water_t;
+    static uint16_t line[DEMO_W];
+    for (int y = y0; y <= y1; y++) {
+        uint16_t*   out  = R.fb + y * DEMO_W;
+        const float near = (float)(y - y0 + 4) / (float)(DEMO_H - y0 + 4);  // 0 far, 1 at our feet
+        // the ripples: rows of waves, closer together far away
+        const float ph   = 5.0f / (near + 0.05f);
+        const float wave = sinf(ph * 2.1f + t * 2.3f) + 0.6f * sinf(ph * 3.7f - t * 1.7f);
+        const int   dy   = (int)(wave * (0.6f + 3.5f * near));
+        const float amp  = 0.4f + 3.0f * near;
+        memcpy(line, out, sizeof(line));
+        for (int x = 0; x < DEMO_W; x++) {
+            if (line[x] != WATER_KEY) continue;
+            const int h  = y - shore[x];
+            int       sy = shore[x] - 1 - h + dy;
+            int       sx = x + (int)(amp * sinf(x * 0.05f + ph * 1.3f + t * 1.9f));
+            if (sy > shore[x] - 1) sy = shore[x] - 1;
+            if (sy < 0) sy = 0;
+            if (sx < 0) sx = 0;
+            if (sx >= DEMO_W) sx = DEMO_W - 1;
+            uint32_t c = R.fb[sy * DEMO_W + sx];
+            if (c == WATER_KEY) c = 0;
+            const int k = 225 - (int)(70.0f * near);  // looking down into it, it mirrors less
+            out[x] = (uint16_t)(((c >> 11) * k >> 8) << 11 | ((((c >> 5) & 63) * k >> 8) + 1) << 5 | (((c & 31) * k >> 8) + 1));
+        }
+    }
+}
+
+void render_set_set(const render_set_t* set) {
+    R.set = set;
+}
+void render_set_glow(const render_glow_t* g) {
+    R.glow = g;
+}
+
+// The fire's picture, added; hidden by what is nearer
+static void draw_glow(core_t* k, int tx0, int ty0, int tw, int th) {
+    const render_glow_t* g = R.glow;
+    float                c[3];
+    to_camera(g->pos, c);
+    if (c[2] <= NEAR_Z) return;
+    const float iw = 1.0f / c[2], s = R.focal * HALF_W * iw;
+    const float x0 = HALF_W + (c[0] - g->size[0] * 0.5f) * s, y1 = HALF_H - c[1] * s;
+    const float gw = g->size[0] * s, gh = g->size[1] * s * R.cam_rot[1][1], y0 = y1 - gh;
+    const float front = 1.0f / (c[2] - 0.15f);
+    const int32_t du = (int32_t)(g->w * 65536.0f / gw), dv = (int32_t)(g->h * 65536.0f / gh);
+    const int xa = (int)fmaxf(x0, tx0), xb = (int)fminf(x0 + gw, tx0 + tw), ya = (int)fmaxf(y0, ty0), yb = (int)fminf(y1, ty0 + th);
+    for (int y = ya; y < yb; y++) {
+        const int32_t v = (int32_t)((y + 0.5f - y0) * dv);
+        for (int x = xa; x < xb; x++) {
+            const int o = (y - ty0) * TILE_W + (x - tx0);
+            if (front < k->tile_depth[o] || k->tile_colour[o] == WATER_KEY) continue;
+            const int tu = (int)(((int32_t)((x + 0.5f - x0) * du) + soft_u[y & 3][x & 3]) >> 16);
+            const int tv = (v + soft_v[y & 3][x & 3]) >> 16;
+            if (tu < 0 || tu >= g->w || tv < 0 || tv >= g->h) continue;
+            const uint32_t p = g->px[tv * g->w + tu];
+            if (p) k->tile_colour[o] = add565(k->tile_colour[o], p >> 11, (p >> 5) & 63, p & 31);
+        }
+    }
+}
+
 // Particles on the screen, worked out once a frame
 #define MAX_PARTS 512
 typedef struct {
@@ -721,7 +1218,8 @@ static void project_particles(void) {
         const int   sx  = (int)(HALF_W + c[0] * s), sy = (int)(HALF_H - c[1] * s);
         int         rad = (int)(q->size * s);
         if (rad < 1) rad = 1;
-        if (rad > 24 * DEMO_W / 400) rad = 24 * DEMO_W / 400;
+        const int most = (R.set ? 64 : 24) * DEMO_W / 400;
+        if (rad > most) rad = most;
         if (sx + rad < 0 || sx - rad >= DEMO_W || sy + rad < 0 || sy - rad >= DEMO_H) continue;
         spart_t* p  = &spart[nspart++];
         p->sx       = (int16_t)sx;
@@ -750,7 +1248,7 @@ static void draw_particles(core_t* k, int tx0, int ty0, int tw, int th) {
                 const uint32_t d2 = (uint32_t)(dx * dx + dy * dy);
                 if (px < tx0 || px >= tx0 + tw || d2 > r2) continue;
                 const int o = (py - ty0) * TILE_W + (px - tx0);
-                if (q->iw < k->tile_depth[o]) continue;
+                if (q->iw < k->tile_depth[o] || k->tile_colour[o] == WATER_KEY) continue;
                 // a one-pixel spark is all core: full strength
                 const uint32_t a = r2 == 1 ? q->strength : (uint32_t)q->strength * (r2 - d2) / r2;
                 k->tile_colour[o] = add565(k->tile_colour[o], q->cr * a >> 8, q->cg * a >> 8, q->cb * a >> 8);
@@ -773,16 +1271,26 @@ static HOT void draw_tiles(core_t* k) {
         } else {
             memset(k->tile_colour, 0, sizeof(uint16_t) * TILE_W * TILE_H);
         }
+        if (R.set != NULL) draw_shades(k, tx0, ty0);
         const uint64_t t1 = now();
         if (!(R.debug & RENDER_DEBUG_NO_PIXEL)) {
             for (int c = 0; c < CORES; c++) {
                 const core_t* src = &R.core[c];
                 for (int b = src->bin_start[tile]; b < src->bin_start[tile + 1]; b++) {
-                    draw_tri(k, &src->tris[src->bin_index[b]], tx0, ty0);
+                    const tri_t* t = &src->tris[src->bin_index[b]];
+                    switch (t->mode) {
+                        case 0: draw_tri(k, t, tx0, ty0); break;
+                        case 1 + RENDER_OPAQUE: draw_opaque(k, t, tx0, ty0); break;
+                        case 1 + RENDER_GROUND: draw_ground(k, t, tx0, ty0); break;
+                        case 1 + RENDER_CUTOUT: draw_cutout(k, t, tx0, ty0); break;
+                        case 1 + RENDER_SKY: draw_skytri(k, t, tx0, ty0); break;
+                        default: draw_water(k, t, tx0, ty0); break;
+                    }
                 }
             }
         }
         const uint64_t t2 = now();
+        if (R.glow != NULL) draw_glow(k, tx0, ty0, tw, th);
         draw_particles(k, tx0, ty0, tw, th);
         const uint64_t t3 = now();
         for (int y = 0; y < th; y++) {
@@ -800,7 +1308,23 @@ static HOT void draw_tiles(core_t* k) {
 static void core_setup(int c) {
     core_t* k = &R.core[c];
     k->ntris  = 0;
-    for (int i = R.obj_first[c]; i < R.obj_last[c]; i++) object_vertices(k, R.order[i]);
+    k->nshades  = 0;
+    k->water_y0 = DEMO_H;
+    k->water_y1 = -1;
+    for (;;) {
+        const int n = __atomic_fetch_add(&R.next_item, 1, __ATOMIC_RELAXED);
+        if (n >= R.nitems) break;
+        const int i = R.order[n];
+        if (i < R.count) {
+            object_vertices(k, i);
+            if (R.set != NULL && R.objs[i].shadow && R.set->shadow > 0.0f) object_shadow(k, i);
+        } else if (i < R.count + R.set->nchunks) {
+            chunk_item(k, &R.set->chunks[i - R.count]);
+        } else {
+            const int g = (i - R.count - R.set->nchunks) * CARDS_ITEM;
+            card_item(k, g, g + CARDS_ITEM < R.set->ncards ? g + CARDS_ITEM : R.set->ncards);
+        }
+    }
     const uint64_t t0 = now();
     bin(k);
     k->stats.bin_us += (uint32_t)(now() - t0);
@@ -824,7 +1348,7 @@ static void phase_tiles_1(void) {
 // Near first, so that the depth test turns away hidden pixels before they
 // are made; big things (the ground, the mesas) last, everything stands on
 // or before them.
-static float sort_key[RENDER_MAX_OBJECTS];
+static float sort_key[MAX_ITEMS];
 static int   by_key(const void* a, const void* b) {
     const float d = sort_key[*(const int*)a] - sort_key[*(const int*)b];
     return d < 0 ? -1 : d > 0;
@@ -844,13 +1368,29 @@ void render_frame(uint16_t* out, const render_obj_t* objs, int count, const rend
         sort_key[i]            = dx * dx + dz * dz + (r > 12.0f ? 1e6f : 0.0f);
         R.order[i]             = i;
     }
-    qsort(R.order, (size_t)count, sizeof(int), by_key);
+    int n = count;
+    if (R.set != NULL) {
+        for (int i = 0; i < R.set->nchunks; i++) {
+            const render_chunk_t* c = &R.set->chunks[i];
+            if (n >= MAX_ITEMS) break;
+            const float dx = c->sphere[0] - R.cam_pos[0], dz = c->sphere[2] - R.cam_pos[2];
+            sort_key[n]    = chunk_visible(c) ? dx * dx + dz * dz + (c->mode == RENDER_OPAQUE ? 0.0f : c->mode * 1e5f + 1e5f) : 1e12f;
+            R.order[n]     = n;
+            n++;
+        }
+        for (int i = 0; i * CARDS_ITEM < R.set->ncards && n < MAX_ITEMS; i++) {
+            sort_key[n] = 4e4f;  // after what stands, before the ground
+            R.order[n]  = n;
+            n++;
+        }
+    }
+    qsort(R.order, (size_t)n, sizeof(int), by_key);
+    while (n > 0 && sort_key[R.order[n - 1]] >= 1e12f) n--;
+    R.nitems    = n;
+    R.next_item = 0;
     R.fog_k = l->fog_end > l->fog_start ? 1.0f / (l->fog_end - l->fog_start) : 0.0f;
-    // What each object will cost: out of sight nothing, else its LOD's
-    // vertices and triangles. The nearest objects go to core 0, the rest to
-    // core 1, about half the work each: near first within each core, and
-    // core 0's triangles are drawn first in every tile.
-    uint32_t cost[RENDER_MAX_OBJECTS], total = 0;
+    // Each object's rotation, and its LOD, or NULL when it is out of sight.
+    // The cores then take the work one piece at a time.
     for (int i = 0; i < count; i++) {
         const render_obj_t* o  = &objs[i];
         const float         sc = o->scale / UNIT / UNIT;
@@ -858,16 +1398,7 @@ void render_frame(uint16_t* out, const render_obj_t* objs, int count, const rend
         R.obj_mesh[i] = sphere_visible(o, (const float(*)[3])R.obj_A[i], sc, &R.obj_px[i])
                             ? pick_lod(o->mesh, R.obj_px[i])
                             : NULL;
-        cost[i]       = R.obj_mesh[i] ? R.obj_mesh[i]->vertex_count + R.obj_mesh[i]->triangle_count : 0;
-        total += cost[i];
     }
-    uint32_t half  = 0;
-    int      split = 0;
-    while (split < count && half + cost[R.order[split]] / 2 < total / 2) half += cost[R.order[split++]];
-    R.obj_first[0] = 0;
-    R.obj_last[0]  = split;
-    R.obj_first[1] = split;
-    R.obj_last[1]  = count;
     for (int c = 0; c < CORES; c++) {
         R.core[c].pixels = R.core[c].triangles = 0;
         memset(&R.core[c].stats, 0, sizeof(render_stats_t));
@@ -897,6 +1428,9 @@ void render_frame(uint16_t* out, const render_obj_t* objs, int count, const rend
         R.core[0].us += (uint32_t)(now() - t0);
         phase_tiles_1();
     }
+    if (R.set != NULL) reflect();
+    R.set    = NULL;
+    R.glow   = NULL;
     R.parts  = NULL;
     R.nparts = 0;
 }
