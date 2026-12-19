@@ -7,7 +7,7 @@
 int         meter_deep;
 const char* meter_name[M_COUNT] = {"-", "scene", "flame", "lights", "crew", "grass", "sort", "bones", "shadows", "actor vertices", "actor triangles",
                                    "set vertices", "set triangles", "tufts", "bins", "clear", "shade", "draw props", "draw ground", "draw cutouts",
-                                   "draw tufts", "draw water", "draw sky", "draw actors", "after", "sparks", "copy", "mirror"};
+                                   "draw tufts", "draw water", "draw sky", "draw actors", "light", "after", "sparks", "copy", "mirror"};
 static meter_t book[2][M_COUNT];
 static meter_t last[2];
 

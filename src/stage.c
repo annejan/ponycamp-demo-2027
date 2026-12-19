@@ -28,6 +28,7 @@
 #include <string.h>
 
 #include "fastmath.h"
+#include "light.h"
 #include "meter.h"
 
 #ifndef DEMO_W
@@ -37,6 +38,7 @@
 
 #ifdef ESP_PLATFORM
 #include "esp_attr.h"
+#include "esp_cpu.h"
 #include "esp_heap_caps.h"
 #define HOT IRAM_ATTR
 static void* big_alloc(size_t n) {
@@ -159,7 +161,8 @@ typedef struct {
     uint16_t* refs;
     uint32_t* range;  // of each triangle: its tiles and its class
     sv_t*     verts;
-    uint16_t* colour;
+    uint16_t* colour;  // the same memory as raw: light_up() makes the one from the other
+    raw_t*    raw;
     int32_t*  depth;
     uint8_t*  mask;
     shade_t*  shades;
@@ -174,6 +177,7 @@ static struct {
     tri_t*   tris;  // core 0 fills them from the front, core 1 from the back
     uint32_t* actor_px[STAGE_MOODS];
     tex_t    tex[MAX_TEX];
+    light_row_t* rows;  // what light_up() needs, for each row of the pattern
     dots_t*  dots[4];  // TILE_W + 4 of each row of the pattern, from x & 3 on
     uint16_t* fb;
     const stage_frame_t* f;
@@ -215,7 +219,7 @@ render_stats_t stage_stats(int c) {
     uint32_t        sum[7] = {0};
     static const uint8_t group[M_COUNT] = {
         [M_BONES] = 1, [M_SHADOWS] = 1, [M_VERTS] = 1, [M_SETVERTS] = 1, [M_TRIS] = 2, [M_SETTRIS] = 2, [M_CARDS] = 2, [M_BINS] = 3, [M_CLEAR] = 4, [M_SHADE] = 4,
-        [M_BAKED] = 5, [M_GROUND] = 5, [M_CUTOUT] = 5, [M_TUFT] = 5, [M_WATER] = 5, [M_SKY] = 5, [M_ACTOR] = 5, [M_AFTER] = 6, [M_SPARKS] = 6, [M_COPY] = 7, [M_MIRROR] = 7};
+        [M_BAKED] = 5, [M_GROUND] = 5, [M_CUTOUT] = 5, [M_TUFT] = 5, [M_WATER] = 5, [M_SKY] = 5, [M_ACTOR] = 5, [M_LIGHT] = 5, [M_AFTER] = 6, [M_SPARKS] = 6, [M_COPY] = 7, [M_MIRROR] = 7};
     for (int i = 0; i < M_COUNT; i++)
         if (group[i]) sum[group[i] - 1] += meter_us(meter_of(c, i)->cycles);
     uint32_t* to[7] = {&st.vert_us, &st.tri_us, &st.bin_us, &st.bg_us, &st.raster_us, &st.part_us, &st.copy_us};
@@ -245,11 +249,13 @@ int stage_init(void) {
     // the tiles first: they need the internal RAM most
     for (int c = 0; c < CORES; c++) {
         core_t* k = &S.core[c];
-        k->colour = fast_alloc(TILE_W * TILE_H * 2);
+        k->raw    = fast_alloc(TILE_W * TILE_H * 4);
+        k->colour = (uint16_t*)k->raw;
         k->depth  = fast_alloc(TILE_W * TILE_H * 4);
         k->mask   = fast_alloc(TILE_W * TILE_H);
-        if (!k->colour || !k->depth || !k->mask) return -1;
+        if (!k->raw || !k->depth || !k->mask) return -1;
     }
+    if ((S.rows = fast_alloc(sizeof(light_row_t) * 4)) == NULL) return -1;
     for (int y = 0; y < 4; y++)
         if ((S.dots[y] = fast_alloc(sizeof(dots_t) * (TILE_W + 4))) == NULL) return -1;
     for (int c = 0; c < CORES; c++) {
@@ -1032,7 +1038,7 @@ static HOT void draw_shade(core_t* k, const shade_t* t, int tx0, int ty0) {
 INLINE uint16_t lit(uint32_t texel, uint32_t a, uint32_t b, uint32_t d) {
     uint32_t       s    = (texel & NIGHT) * a + ((texel >> 5) & FIRE) * b + d;
     const uint32_t over = s & OVER;
-    if (__builtin_expect(over != 0, 0)) s |= over - (over >> 5);
+    if (__builtin_expect(over != 0, 0)) s |= (over - (over >> 5)) | (over & 0x80000000u) >> 6;  // green has one bit more
     s = (s >> 4) & NIGHT;
     return (uint16_t)(s | s >> 16);
 }
@@ -1048,7 +1054,7 @@ INLINE level_t level_of(const tex_t* t, int L) {
 }
 
 // n pixels from x on, u, v in 16.16 texels of the level; returns how many it drew
-INLINE int span(const int kind, int32_t* zp, uint16_t* cp, const uint8_t* mp, const dots_t* q, int n, int32_t z, int32_t dz, int32_t u, int32_t du, int32_t v,
+INLINE int span(const int kind, int32_t* zp, raw_t* cp, const uint8_t* mp, const dots_t* q, int n, int32_t z, int32_t dz, int32_t u, int32_t du, int32_t v,
                 int32_t dv, const level_t t, int32_t ln, int32_t dn, int32_t lf, int32_t df) {
     int32_t* const end = zp + n;
     int32_t*       from = zp;
@@ -1084,10 +1090,10 @@ INLINE int span(const int kind, int32_t* zp, uint16_t* cp, const uint8_t* mp, co
             if (kind == K_SKY) {
                 const uint32_t a = ((const uint16_t*)t.px)[tv << t.sh | tu];
                 if (ln == 16) {
-                    *cp++ = (uint16_t)a;
+                    *cp++ = a << 16 | LIT;
                 } else {
                     const uint32_t s = (((a | a << 16) & 0x07E0F81Fu) * (uint32_t)ln) >> 4 & 0x07E0F81Fu;
-                    *cp++            = (uint16_t)(s | s >> 16);
+                    *cp++            = (s | s >> 16) << 16 | LIT;
                 }
                 q++;
                 continue;
@@ -1105,16 +1111,18 @@ INLINE int span(const int kind, int32_t* zp, uint16_t* cp, const uint8_t* mp, co
                 uint32_t       rb   = (a & 0x01F0001Fu) * n1 + ((a >> 5) & 0x01F0001Fu) * n2 + d;
                 const uint32_t over = rb & 0x80000800u;
                 if (__builtin_expect(over != 0, 0)) rb |= over - (over >> 5);
-                *cp++ = (uint16_t)(((rb >> 15) & 0xF800) | (g > 2047 ? 2047 : g) >> 5 << 5 | ((rb >> 6) & 31));
+                *cp++ = ((rb << 1) & 0xF8000000u) | (g > 2047 ? 2047 : g) >> 5 << 21 | ((rb << 10) & 0x1F0000u) | LIT;
             } else {
                 if ((kind == K_CUTOUT || kind == K_TUFT) && a == 0) {  // a hole
                     z += dz, cp++, q++, drawn--;
                     continue;
                 }
                 if (kind == K_TUFT) {
-                    *cp++ = lit(a, (uint32_t)ln, (uint32_t)lf, q->d);
+                    *cp++ = (uint32_t)lit(a, (uint32_t)ln, (uint32_t)lf, q->d) << 16 | LIT;
+                } else if (kind == K_GROUND && *mp) {  // in the fire's shadow
+                    *cp++ = (uint32_t)lit(a, q->ka, q->dark, q->d) << 16 | LIT;
                 } else {
-                    *cp++ = lit(a, q->ka, kind == K_GROUND && *mp ? q->dark : q->kb, q->d);
+                    *cp++ = a;  // light_up() does these, once the tile is done
                 }
                 q++;
             }
@@ -1144,7 +1152,7 @@ INLINE void fill(core_t* k, const tri_t* t, int tx0, int ty0, const int kind, co
     // the planes at the tile's left edge, in the first row
     const int   dx = tx0 - ax, dy = ty0 + first - ay;
     int32_t*    zp = k->depth + first * TILE_W;
-    uint16_t*   cp = k->colour + first * TILE_W;
+    raw_t*      cp = k->raw + first * TILE_W;
     const uint8_t* mp = k->mask + first * TILE_W;
     int32_t     z = z0 + dz * dx + zy * dy, ln = n0 + dn * dx + ny * dy, lf = f0 + df * dx + fy * dy;
     const row_t* row = rows;
@@ -1159,7 +1167,7 @@ INLINE void fill(core_t* k, const tri_t* t, int tx0, int ty0, const int kind, co
             if (kind == K_WATER) {
                 int32_t zz = z + dz * a;
                 for (int i = a; i < a + w; i++, zz += dz)
-                    if (zz > zp[i]) zp[i] = zz, cp[i] = WATER_KEY, drawn++;
+                    if (zz > zp[i]) zp[i] = zz, cp[i] = (uint32_t)WATER_KEY << 16 | LIT, drawn++;
             } else {
                 drawn += span(kind, zp + a, cp + a, mp + a, S.dots[y & 3] + (a & 3), w, z + dz * a, dz, u + ux * a, ux, v + vx * a, vx, lev, ln + dn * a, dn, lf + df * a, df);
             }
@@ -1320,6 +1328,9 @@ static HOT void draw_tiles(core_t* k) {
             }
         }
         meter_lap(M_BAKED + (kind < 0 ? 0 : kind > K_ACTOR ? K_ACTOR : kind));
+        for (int y = 0; y < th; y++) light_up(k->colour + y * TILE_W, k->raw + y * TILE_W, TILE_W, &S.rows[y & 3]);
+        __asm__ volatile("" ::: "memory");  // what was raw is colour now
+        meter_lap(M_LIGHT);
         // For the pond: where it begins, and what stands before it
         uint8_t* top = S.top[tile];
         memset(top, 255, TILE_W);
@@ -1438,6 +1449,11 @@ static void lights(float ka, float kb, float dark) {  // in the dots: steps fine
             q->kb = (uint8_t)b, q->dark = (uint8_t)s;
             q->ka = (uint8_t)minf(ka * 16 + d, 30 - b);
         }
+    for (int y = 0; y < 4; y++) {
+        const dots_t* q     = S.dots[y];
+        const uint8_t a[4] = {q[0].ka, q[1].ka, q[2].ka, q[3].ka}, b[4] = {q[0].kb, q[1].kb, q[2].kb, q[3].kb};
+        light_row(&S.rows[y], a, b, bayer[y]);
+    }
 }
 
 void stage_draw(uint16_t* fb, const stage_frame_t* f) {
@@ -1541,4 +1557,36 @@ void stage_draw(uint16_t* fb, const stage_frame_t* f) {
         else phase_mirror_1();
     }
     S.mirror_us = (uint32_t)(now() - t0);
+}
+
+// The vector version of light_up() against the one in C: how many pixels
+// differ, and the cycles of each for 1000 pixels. Uses core 0's tile.
+int stage_test_light(uint32_t cycles[2]) {
+    static uint16_t want[TILE_W];
+    raw_t*   in = (raw_t*)S.core[0].depth;
+    uint16_t* out = S.core[0].colour;
+    uint32_t seed = 2463534242u, spent[2] = {0, 0};
+    int      bad = 0, runs = 2000;
+    static light_row_t r __attribute__((aligned(16)));
+    for (int run = 0; run < runs; run++) {
+        uint8_t ka[4], kb[4];
+        for (int i = 0; i < TILE_W + 4; i++) {
+            seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5;
+            if (i < TILE_W) in[i] = run % 3 == 0 && (seed >> 8 & 1) ? (seed & 0xFFFF0000u) | LIT : run % 5 == 0 ? 0xFFFFFBFFu : seed & ~LIT;
+            else kb[i - TILE_W] = (uint8_t)(seed % 23), ka[i - TILE_W] = (uint8_t)(run & 1 ? 30 - seed % 23 : (seed >> 8) % (31 - seed % 23));
+        }
+        light_row(&r, ka, kb, bayer[run & 3]);
+#ifdef LIGHT_PIE
+        const uint32_t t0 = esp_cpu_get_cycle_count();
+        light_c(want, in, TILE_W, &r);
+        const uint32_t t1 = esp_cpu_get_cycle_count();
+        light_p(out, in, TILE_W, &r);
+        spent[0] += t1 - t0, spent[1] += esp_cpu_get_cycle_count() - t1;
+#else
+        light_c(want, in, TILE_W, &r), light_c(out, in, TILE_W, &r);
+#endif
+        for (int i = 0; i < TILE_W; i++) bad += out[i] != want[i];
+    }
+    for (int i = 0; i < 2; i++) cycles[i] = spent[i] / (uint32_t)(runs * TILE_W / 1000);
+    return bad;
 }

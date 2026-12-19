@@ -142,6 +142,7 @@ void stage_set_worker(void (*start)(void (*fn)(void)), void (*join)(void));
 // About the last picture
 render_stats_t stage_stats(int core);
 uint32_t       stage_core_us(int core);
+int            stage_test_light(uint32_t cycles[2]);  // pixels that differ; cycles for 1000 pixels in C and with vectors
 uint32_t       stage_mirror_us(void);
 uint32_t       stage_pixels(void);
 uint32_t       stage_triangles(void);

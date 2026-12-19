@@ -461,6 +461,12 @@ static void probe(uint16_t* pic, unsigned start_s) {
     };
     // the story: as it will be, and all of it in either size
     const unsigned nruns = story ? 3 : sizeof(runs) / sizeof(runs[0]);
+    if (story) {
+        uint32_t  cycles[2];
+        const int bad = stage_test_light(cycles);
+        ESP_LOGI(TAG, "LIGHT vectors against C: %d pixels differ; 1000 pixels take %lu cycles in C, %lu with vectors", bad, (unsigned long)cycles[0],
+                 (unsigned long)cycles[1]);
+    }
     for (unsigned r = 0; r < nruns; r++) {
         const char* name = story ? (const char* const[]){"as shown", "large", "small"}[r] : runs[r].name;
         camp_set_size(story ? (int)r : CAMP_AS_PLANNED);
