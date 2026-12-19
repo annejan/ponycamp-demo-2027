@@ -147,5 +147,7 @@ render_stats_t render_stats(int core);
 // Microseconds each core worked on the last render_frame (setup and tiles)
 uint32_t render_band_us(int band);
 void     render_set_clock(uint64_t (*now_us)(void));
+// Less memory, before the first picture: triangles for each core, vertices of a mesh
+void     render_set_limits(uint32_t tris, uint32_t verts);
 
 void render_set_worker(void (*start)(void (*fn)(void)), void (*join)(void));

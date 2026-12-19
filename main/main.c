@@ -26,6 +26,7 @@
 #include "bsp/input.h"
 #include "bsp/power.h"
 #include "bsp/storage.h"
+#include "camp.h"
 #include "demo.h"
 #include "music.h"
 #include "ppa_overlay.h"
@@ -49,7 +50,23 @@ static char const TAG[] = "ponycamp";
 #define DATA_DIR SD_ROOT "/ponycamp"
 #define BLOB     DATA_DIR "/camp.bin"
 
+// The story (src/camp.c) instead of the first show: when its files are there
+#define STORY_DIR DATA_DIR "/story"
+
 static demo_scene_t scene;
+static bool         story;
+
+// One pass, and its pictures: the story's or the show's
+static uint32_t length_ms(void) {
+    return story ? camp_length_ms() : demo_length_ms();
+}
+static void draw(uint16_t* pic, uint32_t t_ms) {
+    if (story) {
+        camp_render(pic, t_ms);
+    } else {
+        demo_render(pic, t_ms);
+    }
+}
 
 static esp_err_t mount_sd_card(void) {
     esp_err_t err = ESP_FAIL;
@@ -90,13 +107,64 @@ static uint8_t* read_blob(const char* path, size_t* size) {
     fseek(f, 0, SEEK_END);
     *size = (size_t)ftell(f);
     fseek(f, 0, SEEK_SET);
-    uint8_t* data = heap_caps_malloc(*size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    // on a cache line: whole sectors go straight to it, and a block of texels is one line
+    uint8_t* data = heap_caps_aligned_alloc(64, *size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (data != NULL && fread(data, 1, *size, f) != *size) {
         heap_caps_free(data);
         data = NULL;
     }
     fclose(f);
     return data;
+}
+
+// The story's files. The dawn comes later, into the memory of the dark.
+static uint8_t* dark_mem;
+static size_t   dark_room;
+static bool story_load(void) {
+    ESP_LOGI(TAG, "Before the story: PSRAM %u free, largest %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+    render_set_limits(7000, 2500);
+    static const char* const names[CAMP_FILES] = {"set.bin", "dark.bin", NULL, "crew.bin", "defeest.ov"};
+    for (int i = 0; i < CAMP_FILES; i++) {
+        if (names[i] == NULL) continue;
+        char   path[64];
+        size_t size = 0;
+        snprintf(path, sizeof(path), STORY_DIR "/%s", names[i]);
+        const int64_t t0   = esp_timer_get_time();
+        uint8_t*      data = read_blob(path, &size);
+        const int     r    = data != NULL ? camp_load(i, data, size) : -1;
+        ESP_LOGI(TAG, "%s: %u bytes in %lu ms, %s", path, (unsigned)size, (unsigned long)((esp_timer_get_time() - t0) / 1000),
+                 r == 0 ? "loaded" : data != NULL ? camp_error() : size ? "no memory" : "not there");
+        if (r != 0 && data != NULL) heap_caps_free(data);
+        if (r != 0 && i == CAMP_SET) return false;
+        if (r == 0 && i == CAMP_DARK) dark_mem = data, dark_room = size;
+    }
+    return true;
+}
+
+// While the second party is on: reads the morning over the dark, in small
+// pieces, so that the music's reads get their turn
+static void dawn_task(void* arg) {
+    (void)arg;
+    FILE* f = fopen(STORY_DIR "/dawn.bin", "rb");
+    if (f != NULL) {
+        fseek(f, 0, SEEK_END);
+        const size_t size = (size_t)ftell(f);
+        fseek(f, 0, SEEK_SET);
+        uint8_t* to = dark_mem;
+        if (to == NULL || size > dark_room) to = heap_caps_aligned_alloc(64, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        size_t got = 0;
+        while (to != NULL && got < size) {
+            const size_t n = fread(to + got, 1, size - got < 32768 ? size - got : 32768, f);
+            if (n == 0) break;
+            got += n;
+            vTaskDelay(pdMS_TO_TICKS(30));
+        }
+        fclose(f);
+        const int r = got == size ? camp_load(CAMP_DAWN, to, size) : -1;
+        ESP_LOGI(TAG, "The morning: %u of %u bytes, %s", (unsigned)got, (unsigned)size, r == 0 ? "loaded" : camp_error());
+    }
+    vTaskDelete(NULL);
 }
 
 #ifndef PONYCAMP_RELEASE
@@ -233,7 +301,7 @@ static void phase_frame(phase_t* p, uint32_t render_us, uint32_t t_ms) {
     p->pixels += render_pixels_drawn();
     p->triangles += render_triangles_drawn();
     if (p->copies == 0) {
-        const demo_stages_t st = demo_stages();
+        const demo_stages_t st = story ? (demo_stages_t){0} : demo_stages();
         p->sky += st.sky;
         p->scene += st.scene;
         p->particles += st.particles;
@@ -292,7 +360,7 @@ static void show_pass(int64_t start_us, uint32_t* at, uint32_t* total) {
         *total = len;
     } else {
         *at    = (uint32_t)((esp_timer_get_time() - start_us) / 1000);
-        *total = demo_length_ms();
+        *total = length_ms();
     }
 }
 
@@ -302,7 +370,7 @@ static uint32_t show_ms(int64_t start_us) {
     const uint32_t len = music_length_ms();
     if (audio_on && len > 0) {
         const uint32_t pos = music_ms() % len;
-        return (uint32_t)((uint64_t)pos * demo_length_ms() / len);
+        return story ? pos : (uint32_t)((uint64_t)pos * demo_length_ms() / len);
     }
     return (uint32_t)((esp_timer_get_time() - start_us) / 1000);
 }
@@ -330,7 +398,7 @@ static void probe(uint16_t* pic, unsigned start_s) {
         const int n    = 120;
         for (int i = 0; i < n; i++) {
             const int64_t t0 = esp_timer_get_time();
-            demo_render(pic, start_s * 1000u + (uint32_t)i * 100);
+            draw(pic, start_s * 1000u + (uint32_t)i * 100);
             const uint32_t us = (uint32_t)(esp_timer_get_time() - t0);
             total += us;
             if (us > worst) worst = us;
@@ -443,8 +511,9 @@ void app_main(void) {
 
     // The scene: no data is a red screen for 3 s and a line in the log
     size_t   size = 0;
-    uint8_t* blob = have_card ? read_blob(BLOB, &size) : NULL;
-    if (blob == NULL || demo_scene_load(&scene, blob, size) != 0) {
+    story         = have_card && story_load();
+    uint8_t* blob = have_card && !story ? read_blob(BLOB, &size) : NULL;
+    if (!story && (blob == NULL || demo_scene_load(&scene, blob, size) != 0)) {
         ESP_LOGE(TAG, "No scene: %s %s", BLOB, blob == NULL ? "not found" : demo_error());
         fill(pictures[0], 0xF800);
         tpk_display_present(pictures[0]);
@@ -457,19 +526,22 @@ void app_main(void) {
         ESP_LOGI(TAG, "%s: %lu vertices, %lu triangles, texture %lux%lu", m->name, (unsigned long)m->vertex_count,
                  (unsigned long)m->triangle_count, (unsigned long)m->tex_w, (unsigned long)m->tex_h);
     }
-    bench_init(&scene);
+    if (!story) bench_init(&scene);
     demo_set_clock(clock_us);
+    render_set_clock(clock_us);
     if (worker_init()) {
         render_set_worker(worker_start, worker_join);
     } else {
         ESP_LOGW(TAG, "No render task on core 1: one core draws");
     }
     const bool overlay = ppa_overlay_init();  // before demo_init: its text pictures go where the PPA reads
-    if (demo_init(&scene) != 0) {
+    if (!story && demo_init(&scene) != 0) {
         ESP_LOGE(TAG, "No memory for the procedural meshes");
         leave();
     }
-    if (overlay) {
+    if (overlay && story) {
+        tpk_display_set_overlay(ppa_overlay_draw, NULL);
+    } else if (overlay) {
         size_t   logo_size = 0;
         uint8_t* logo_blob = read_blob(DATA_DIR "/defeest.ov", &logo_size);
         demo_set_logo(overlay_image_load(logo_blob, (uint32_t)logo_size));
@@ -477,7 +549,7 @@ void app_main(void) {
         heap_caps_free(logo_blob);
         tpk_display_set_overlay(ppa_overlay_draw, NULL);
     }
-    {
+    if (!story) {
         // The song map next to music.wav (src/song.h)
         size_t   map_size = 0;
         uint8_t* map      = read_blob(DATA_DIR "/music.map", &map_size);
@@ -495,7 +567,7 @@ void app_main(void) {
         }
         ESP_LOGI(TAG, "Show: %lu ms", (unsigned long)demo_length_ms());
     }
-    if (have_card && music_open(DATA_DIR "/music.wav", TPK_AUDIO_SAMPLE_RATE)) {
+    if (have_card && music_open(story ? STORY_DIR "/music.wav" : DATA_DIR "/music.wav", TPK_AUDIO_SAMPLE_RATE)) {
         while (music_pump()) {
         }
         if (xTaskCreatePinnedToCore(music_task, "music", 4096, NULL, 4, NULL, 0) == pdPASS &&
@@ -566,7 +638,7 @@ void app_main(void) {
                 leave();
             }
             if (event.type == INPUT_EVENT_TYPE_KEYBOARD && event.args_keyboard.ascii >= '0' &&
-                event.args_keyboard.ascii <= '9') {
+                event.args_keyboard.ascii <= '9' && !story) {
                 phase_end(&phase);
                 phase_begin(&phase, event.args_keyboard.ascii - '0');
             }
@@ -602,21 +674,30 @@ void app_main(void) {
                 phase_end(&phase);
                 leave();
             }
-            fade_k = demo_fade_k(at, total);
+            if (!story) fade_k = demo_fade_k(at, total);  // the story has its own end
         }
         const int64_t t0 = esp_timer_get_time();
         const uint32_t t_ms = phase.copies > 0 ? (uint32_t)((t0 - start_us) / 1000) : show_ms(start_us);
         if (phase.copies > 0) {
             bench_render(pic, t_ms);
         } else {
-            demo_render(pic, t_ms);
+            draw(pic, t_ms);
+        }
+        static bool dawn;
+        if (story && !dawn && camp_dark_done(t_ms)) {
+            dawn = true;
+            xTaskCreatePinnedToCore(dawn_task, "dawn", 4096, NULL, 3, NULL, 0);
         }
         ov_frame_t* ov = ppa_overlay_frame(pic);
         if (ov != NULL) {
             ov->count = 0;
-            if (phase.copies == 0) demo_overlay(ov, t_ms);
+            if (story) {
+                camp_overlay(ov, t_ms);
+            } else if (phase.copies == 0) {
+                demo_overlay(ov, t_ms);
+            }
         }
-        demo_fade(pic, ov, fade_k);
+        if (!story) demo_fade(pic, ov, fade_k);
         const uint32_t render_us = (uint32_t)(esp_timer_get_time() - t0);
         tpk_display_present_async(pic);
         phase_frame(&phase, render_us, t_ms);

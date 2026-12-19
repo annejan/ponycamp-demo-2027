@@ -12,6 +12,9 @@ idf_component_register(
 		"../src/text.c"
 		"../src/overlay.c"
 		"../src/music.c"
+		"../src/camp.c"
+		"../src/crew.c"
+		"../src/moves.c"
 		"ppa_overlay.c"
 	PRIV_REQUIRES
 		esp_app_format
@@ -37,7 +40,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE RENDER_PROBE)
 
 # The renderer: float math without errno or strict IEEE order, so floorf,
 # ceilf, sqrtf and fminf are instructions, not library calls
-set_source_files_properties("../src/r3d.c" PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math;-fno-finite-math-only")
+set_source_files_properties("../src/r3d.c" "../src/crew.c" PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math;-fno-finite-math-only")
 
 # The 3D picture's size: PONYCAMP_W and PONYCAMP_H in the environment at
 # build time (default 400x240, which the PPA scales 2x to the panel)

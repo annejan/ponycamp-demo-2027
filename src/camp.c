@@ -553,7 +553,7 @@ static const shot_t shots[] = {
     {T_CUT - 0.05f, {2.9f, 0.75f, -4.6f}, {4.3f, 0.85f, -2.9f}, {2.95f, 0.75f, -4.5f}, {4.3f, 0.75f, -2.9f}, 540},
     {T_CUT + 1.0f, {0.3f, 1.5f, -4.9f}, {0.0f, 1.1f, 0.5f}, {0.25f, 1.5f, -4.7f}, {0.0f, 1.1f, 0.5f}, 560},
     {T_VOICE + 0.1f, {0.5f, 1.15f, -0.9f}, {-0.6f, 1.25f, 1.9f}, {0.5f, 1.15f, -0.8f}, {0.9f, 1.25f, 1.9f}, 560},
-    {T_STOMP - 3.1f, {-0.3f, 0.55f, -4.3f}, {-2.6f, 0.85f, -2.6f}, {0.2f, 0.60f, -4.2f}, {-1.4f, 0.85f, -2.3f}, 560},
+    {T_STOMP - 3.1f, {0.75f, 0.62f, -3.55f}, {-2.7f, 0.85f, -2.75f}, {0.35f, 0.70f, -3.45f}, {-1.9f, 0.88f, -2.6f}, 540},
     // one hoof on the ground
     {T_STOMP, {-0.75f, 0.22f, -1.45f}, {-1.4f, 0.32f, -2.4f}, {-0.72f, 0.24f, -1.40f}, {-1.4f, 0.42f, -2.4f}, 560},
     {T_STOMP + BAR * 2, {-2.4f, 1.35f, -4.3f}, {-0.5f, 0.9f, -0.3f}, {-2.1f, 1.3f, -4.2f}, {-0.4f, 0.95f, -0.2f}, 600},
@@ -610,7 +610,7 @@ static void state(float t) {
     N.lamps_at = T_FIRE;
     if (t >= T_BACK && t < T_DAWN) N.lamps = 1 - 0.5f * smooth(T_OUTRO + 1, T_DAWN, t), N.lamps_at = T_BACK;
     if (t > T_CUT - 1.2f && t < T_CUT) N.lamps = frand((uint32_t)(t * 25), 5) < 0.35f ? 0.15f : 1;  // they flicker: the goat
-    N.mood  = t >= T_DAWN ? 2 : N.lamps > 0.3f ? 0 : 1;
+    N.mood  = t >= T_DAWN ? 2 : N.lamps > 0.3f || t > T_BACK ? 0 : 1;
     N.flies = 0.45f * smooth(T_VERSE, T_VERSE + 6, t) * (1 - smooth(T_FIRE, T_FIRE + 3, t));
     if (t > T_CUT && t < T_BACK) N.flies = 0.6f * smooth(T_CUT + 1, T_STOMP, t);
     if (t >= T_DROP2 && t < T_DAWN) N.flies = smooth(T_DROP2, T_DROP2 + 8, t);
@@ -622,7 +622,9 @@ uint32_t camp_length_ms(void) {
     return (uint32_t)(T_END * 1000);
 }
 int camp_dark_done(uint32_t t_ms) {
-    return t_ms > T_BACK * 1000 + 500;
+    if (t_ms < T_BACK * 1000 + 500) return 0;
+    C.mood[1].ready = 0;
+    return 1;
 }
 
 static void nothing_behind(uint16_t* buf, int stride, int x0, int y0, int w, int h) {

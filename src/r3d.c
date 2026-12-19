@@ -61,9 +61,9 @@ static void* fast_alloc(size_t n) {
 #define TILES_Y   ((DEMO_H + TILE_H - 1) / TILE_H)
 #define TILES     (TILES_X * TILES_Y)
 #define CORES     2
-#define MAX_TRIS  12000  // set up, per core
+// Set up triangles, per core; vertices of one mesh (render_set_limits)
+static uint32_t max_tris = 12000, max_verts = 8192;
 #define MAX_BINS  60000  // triangle-in-tile entries, per core
-#define MAX_VERTS 8192   // of one mesh
 #define MAX_CHUNKS 96
 #define CARDS_ITEM 32  // cards in one piece of work
 #define MAX_CARDS  1024
@@ -124,7 +124,7 @@ typedef struct {
     uint16_t* bin_index;           // MAX_BINS entries: triangle numbers, tile by tile
     int       bin_start[TILES + 1];
     int       bin_count[TILES];
-    vert_t*   verts;               // MAX_VERTS, PSRAM
+    vert_t*   verts;               // max_verts, PSRAM
     vert_t*   verts_fast;          // FAST_VERTS, internal RAM: for the smaller meshes
     render_stats_t stats;
     uint32_t  pixels, triangles, us;
@@ -179,6 +179,10 @@ void render_set_worker(void (*start)(void (*fn)(void)), void (*join)(void)) {
     R.worker_start = start;
     R.worker_join  = join;
 }
+void render_set_limits(uint32_t tris, uint32_t verts) {
+    if (!R.ready) max_tris = tris, max_verts = verts;
+}
+
 void render_set_clock(uint64_t (*now_us)(void)) {
     R.clock_us = now_us;
 }
@@ -207,10 +211,10 @@ static int init(void) {
 #endif
     for (int c = 0; c < CORES; c++) {
         core_t* k      = &R.core[c];
-        k->tris        = big_alloc(sizeof(tri_t) * MAX_TRIS);
+        k->tris        = big_alloc(sizeof(tri_t) * max_tris);
         k->bin_index   = big_alloc(sizeof(uint16_t) * MAX_BINS);
-        k->bbox        = big_alloc(sizeof(k->bbox[0]) * MAX_TRIS);
-        k->verts       = big_alloc(sizeof(vert_t) * MAX_VERTS);
+        k->bbox        = big_alloc(sizeof(k->bbox[0]) * max_tris);
+        k->verts       = big_alloc(sizeof(vert_t) * max_verts);
         k->verts_fast  = fast_alloc(sizeof(vert_t) * FAST_VERTS);
         k->tile_colour = fast_alloc(sizeof(uint16_t) * TILE_W * TILE_H);
         k->tile_depth  = fast_alloc(sizeof(float) * TILE_W * TILE_H);
@@ -401,7 +405,7 @@ static HOT void setup(core_t* k, const vert_t* p0, const vert_t* p1, const vert_
     float bx0 = fminf(p0->sx, fminf(p1->sx, p2->sx)), bx1 = fmaxf(p0->sx, fmaxf(p1->sx, p2->sx));
     float by0 = fminf(p0->sy, fminf(p1->sy, p2->sy)), by1 = fmaxf(p0->sy, fmaxf(p1->sy, p2->sy));
     if (bx1 < 0.0f || by1 < 0.0f || bx0 >= DEMO_W || by0 >= DEMO_H) return;
-    if (k->ntris >= MAX_TRIS) return;
+    if (k->ntris >= (int)max_tris) return;
     tri_t*         t = &k->tris[k->ntris];
     const vert_t* v[3] = {p0, p2, p1};  // turned so that the edges below are >= 0 inside
     // E_ij(x, y) = (y - yi)(xj - xi) - (x - xi)(yj - yi): A x + B y + C
@@ -487,13 +491,13 @@ static void object_triangles(core_t* k, const render_obj_t* o, const demo_mesh_t
 }
 
 static uint64_t now(void);
-static HOT void object_shadow(core_t* k, int index);
+static void object_shadow(core_t* k, int index);
 
 static HOT void object_vertices(core_t* k, int index) {
     const uint64_t      t0 = now();
     const render_obj_t* o  = &R.objs[index];
     const demo_mesh_t*  m  = R.obj_mesh[index];
-    if (m == NULL || m->vertex_count > MAX_VERTS) return;
+    if (m == NULL || m->vertex_count > max_verts) return;
     const float sc        = o->scale / UNIT / UNIT;  // mesh units to metres
     const float(*A)[3]    = R.obj_A[index];
     const float radius_px = R.obj_px[index];
@@ -749,7 +753,7 @@ static HOT void setup_baked(core_t* k, const vert_t* p0, const vert_t* p1, const
     const float bx0 = fminf(p0->sx, fminf(p1->sx, p2->sx)), bx1 = fmaxf(p0->sx, fmaxf(p1->sx, p2->sx));
     const float by0 = fminf(p0->sy, fminf(p1->sy, p2->sy)), by1 = fmaxf(p0->sy, fmaxf(p1->sy, p2->sy));
     if (bx1 < 0.0f || by1 < 0.0f || bx0 >= DEMO_W || by0 >= DEMO_H) return;
-    if (k->ntris >= MAX_TRIS) return;
+    if (k->ntris >= (int)max_tris) return;
     tri_t*         t    = &k->tris[k->ntris];
     const vert_t*  v[3] = {p0, p2, p1};
     for (int e = 0; e < 3; e++) {
@@ -917,7 +921,7 @@ static HOT void object_shadow(core_t* k, int index) {
     const render_obj_t* o = &R.objs[index];
     const demo_mesh_t*  m = o->mesh;
     while (m->triangle_count > 260 && m->lod[0] != NULL) m = m->lod[0];
-    if (m->vertex_count > MAX_VERTS) return;
+    if (m->vertex_count > max_verts) return;
     const float  sc = o->scale / UNIT / UNIT;
     const float(*A)[3] = R.obj_A[index];
     const float* L  = R.set->shadow_from;
