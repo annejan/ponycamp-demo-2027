@@ -10,6 +10,8 @@ LDLIBS  += $(shell sdl2-config --libs) -lm -lpthread
 
 SRCS := main.c ../src/r3d.c ../src/song.c ../src/scene.c ../src/bench.c ../src/proc.c ../src/show.c ../src/text.c ../src/overlay.c ../src/music.c
 
+all: ponycamp story
+
 ponycamp: $(SRCS) $(wildcard ../src/*.h)
 	$(CC) $(CFLAGS) -c -O3 -ffast-math -fno-finite-math-only -o r3d.o ../src/r3d.c
 	$(CC) $(CFLAGS) -o $@ $(filter-out ../src/r3d.c,$(SRCS)) r3d.o $(LDLIBS)
@@ -23,4 +25,4 @@ story: $(STORY) $(wildcard ../src/*.h)
 clean:
 	rm -f ponycamp story *.o
 
-.PHONY: clean
+.PHONY: all clean
