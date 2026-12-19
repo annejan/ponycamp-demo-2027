@@ -43,8 +43,15 @@ The desktop (SDL2), same C code:
 
 ## Data
 
-The data is not in this repository. Put it in `data/` for the desktop, and
-in `/sd/ponycamp/` on the badge's SD card:
+The data is not in this repository. For the story, download
+[ponycamp2027.zip](https://annejan.com/media/ponycamp2027.zip) (12.5 MB):
+
+- The badge: unzip it in the root of the SD card. That makes
+  `/sd/ponycamp/story/`.
+- The desktop: put the files of its `ponycamp/story/` in `data/story/`.
+
+The first show's data is not in the zip. Put it in `data/` for the desktop,
+and in `/sd/ponycamp/` on the badge's SD card:
 
 | File | From |
 |---|---|
@@ -53,7 +60,7 @@ in `/sd/ponycamp/` on the badge's SD card:
 | `music.wav` | a song as IMA ADPCM WAV, 22050 Hz mono |
 | `music.map` | the song's map, from `maps/` |
 
-The story's files go in `data/story/` and `/sd/ponycamp/story/`: `set.bin`,
+To make the story's files yourself: `set.bin`,
 `dark.bin` and `dawn.bin` (`tools/camp/scene.py` and `bake.py` in Blender,
 then `pack.py`), `crew.bin` (`tools/camp/crew.py`), `defeest.ov` and
 `music.wav`.
