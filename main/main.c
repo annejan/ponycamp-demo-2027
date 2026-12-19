@@ -10,12 +10,13 @@
 // Every frame's render time goes to the SD log, 16 to a line, and a
 // summary per phase (the show, or a number of bench copies).
 //
-// /sd/ponycamp/autorun.txt (debug builds): line 1 "show", "bench" or "probe", line 2
+// /sd/ponycamp/autorun.txt (debug builds): line 1 "show", "bench", "probe" or "fly", line 2
 // the seconds (for the bench: for each of 1, 2 and 4 copies). The run then
 // leaves by itself. Without it the show plays once, fades to black in its
 // last DEMO_FADE_MS and goes back to the launcher: keys 1 to 9 switch to the
 // bench with that many copies, 0 back to the show, Esc leaves.
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +27,7 @@
 #include "bsp/input.h"
 #include "bsp/power.h"
 #include "bsp/storage.h"
+#include "badge_hid_host.h"
 #include "camp.h"
 #include "demo.h"
 #include "meter.h"
@@ -425,11 +427,84 @@ static void show_pass(int64_t start_us, uint32_t* at, uint32_t* total) {
 // music; the timer otherwise
 static uint32_t show_ms(int64_t start_us) {
     const uint32_t len = music_length_ms();
+    if (camp_flying() && !audio_on) return CAMP_PARTY_FROM + (uint32_t)((esp_timer_get_time() - start_us) / 1000) % (CAMP_PARTY_TO - CAMP_PARTY_FROM);
     if (audio_on && len > 0) {
         const uint32_t pos = music_ms() % len;
         return story ? pos : (uint32_t)((uint64_t)pos * demo_length_ms() / len);
     }
     return (uint32_t)((esp_timer_get_time() - start_us) / 1000);
+}
+
+// ---- The hidden flight: F, then WASD and the arrows, a USB mouse, a USB gamepad
+enum { GO_W = 1, GO_S = 2, GO_A = 4, GO_D = 8, GO_UP = 16, GO_DOWN = 32, GO_LEFT = 64, GO_RIGHT = 128, GO_SPACE = 256, GO_C = 512, GO_E = 1024, GO_Q = 2048 };
+static unsigned go;  // the keys that are down
+static bool fly_alone;  // an unattended run: the sticks move by themselves
+static void     fly_key(unsigned code) {
+    static const struct {
+        uint16_t code, bit;
+    } keys[] = {{BSP_INPUT_SCANCODE_W, GO_W}, {BSP_INPUT_SCANCODE_S, GO_S}, {BSP_INPUT_SCANCODE_A, GO_A}, {BSP_INPUT_SCANCODE_D, GO_D},
+                {BSP_INPUT_SCANCODE_ESCAPED_GREY_UP, GO_UP}, {BSP_INPUT_SCANCODE_ESCAPED_GREY_DOWN, GO_DOWN}, {BSP_INPUT_SCANCODE_ESCAPED_GREY_LEFT, GO_LEFT},
+                {BSP_INPUT_SCANCODE_ESCAPED_GREY_RIGHT, GO_RIGHT}, {BSP_INPUT_SCANCODE_SPACE, GO_SPACE}, {BSP_INPUT_SCANCODE_C, GO_C}, {BSP_INPUT_SCANCODE_E, GO_E}, {BSP_INPUT_SCANCODE_Q, GO_Q}};
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
+        if ((code & ~BSP_INPUT_SCANCODE_RELEASE_MODIFIER) == keys[i].code) go = code & BSP_INPUT_SCANCODE_RELEASE_MODIFIER ? go & ~keys[i].bit : go | keys[i].bit;
+}
+static float axis(unsigned more, unsigned less) {
+    return (float)((go & more) != 0) - (float)((go & less) != 0);
+}
+static float stick(uint8_t v) {  // 128 is the middle; the first bit does nothing
+    const float f = (v - 127.5f) / 127.5f, a = f < 0 ? -f : f;
+    return a < 0.18f ? 0 : (a - 0.18f) / 0.82f * (f < 0 ? -1 : 1);
+}
+// One picture's way. True: somebody steers. *land: the gamepad wants to go down
+static bool fly_step(uint32_t ms, bool* land) {
+    static bool usb, mouse;
+    static int  mx, my;
+    if (!usb) {  // USB starts with the first flight: the film does not need it
+        usb = true;
+        QueueHandle_t queue = NULL;
+        bsp_input_get_queue(&queue);
+        if (bsp_power_set_usb_host_boost_enabled(true) != ESP_OK || badge_hid_init(queue) != ESP_OK) ESP_LOGW(TAG, "No USB mouse or gamepad");
+        ESP_LOGI(TAG, "Flying: internal %u free", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    }
+    if (fly_alone) {
+        const float t = ms * 0.001f;
+        camp_fly_move(ms, 0.3f + 0.7f * sinf(t * 0.37f), 0.5f * sinf(t * 0.23f), 0.6f * sinf(t * 0.51f), 0.55f * sinf(t * 0.19f), 0.2f * cosf(t * 0.6f));
+        return true;
+    }
+    static badge_hid_state_t st;
+    badge_hid_take_state(&st, true, true);
+    float ahead = axis(GO_W | GO_UP, GO_S | GO_DOWN), right = axis(GO_D, GO_A), up = axis(GO_SPACE, GO_C), turn = axis(GO_RIGHT, GO_LEFT), look = axis(GO_E, GO_Q);
+    bool  used = go != 0;
+    if (st.mouse_seen) {
+        if (mouse && (st.mouse_x != mx || st.mouse_y != my)) camp_fly_look((st.mouse_x - mx) * 0.0022f, (st.mouse_y - my) * -0.0022f), used = true;
+        mouse = true, mx = st.mouse_x, my = st.mouse_y;
+        ahead += (float)st.mouse.buttons.button1 - (float)st.mouse.buttons.button2;
+    }
+    if (st.gamepad_seen && st.gamepad.valid) {
+        const gamepad_report_t* g = &st.gamepad;
+        const float lx = stick(g->lx), ly = stick(g->ly), rx = stick(g->rx), ry = stick(g->ry);
+        const float climb = (g->rt > 30 ? g->rt / 255.0f : (float)(g->buttons.r1 || g->buttons.r2)) - (g->lt > 30 ? g->lt / 255.0f : (float)(g->buttons.l1 || g->buttons.l2));
+        ahead -= ly, right += lx, turn += rx, look -= ry, up += climb;
+        ahead += (float)g->dpad_up - (float)g->dpad_down, turn += (float)g->dpad_right - (float)g->dpad_left;
+        used |= lx != 0 || ly != 0 || rx != 0 || ry != 0 || climb != 0 || g->buttons.val != 0;
+        *land = g->buttons.start;
+    }
+#define ONE(v) ((v) < -1 ? -1 : (v) > 1 ? 1 : (v))
+    camp_fly_move(ms, ONE(ahead), ONE(right), ONE(up), ONE(turn), ONE(look));
+    return used;
+}
+
+// F: from the film into the last party, which goes round and round; and back
+// to where the film was
+static uint32_t show_ms(int64_t start_us);
+static void     fly_switch(int64_t* start_us) {
+    static uint32_t film_ms;  // where the film waits
+    if (!camp_flying()) film_ms = show_ms(*start_us);
+    camp_fly(!camp_flying());
+    go = 0;
+    if (audio_on) music_go(camp_flying() ? CAMP_PARTY_FROM : film_ms, CAMP_PARTY_FROM, camp_flying() ? CAMP_PARTY_TO : 0);
+    *start_us = esp_timer_get_time() - (camp_flying() ? 0 : (int64_t)film_ms * 1000);
+    ESP_LOGI(TAG, "%s at %lu ms of the film", camp_flying() ? "Takes off" : "Lands", (unsigned long)film_ms);
 }
 
 // What src/meter.h booked over n frames, a frame
@@ -689,6 +764,8 @@ void app_main(void) {
             probe(pictures[0], run_s);
             ESP_LOGI(TAG, "AUTORUN done");
             leave();
+        } else if (strcmp(what, "fly") == 0) {
+            fly_alone = story;  // 5 s of the film, the flight, 8 s of the film
         } else if (strcmp(what, "show") != 0) {
             ESP_LOGW(TAG, "AUTORUN: unknown '%s'", what);
             run_s = 0;
@@ -705,9 +782,13 @@ void app_main(void) {
     tpk_sdlog_flush();
 
     phase_t       phase;
-    const int64_t start_us = esp_timer_get_time();
+    int64_t       start_us = esp_timer_get_time();
+    int64_t       volume_us = 0;   // the last volume key
+    int64_t       steered_us = 0;  // when somebody last did, in the air
     phase_begin(&phase, bench_s ? bench_copies[0] : 0);
     unsigned frame = 0;
+    const unsigned flight_s = run_s;
+    if (fly_alone) run_s = 5;
 
     for (;;) {
         bsp_input_event_t event;
@@ -724,12 +805,22 @@ void app_main(void) {
                 int        v  = tpk_audio_get_volume() + (up ? 10 : -10);
                 v             = v < 0 ? 0 : v > 100 ? 100 : v;
                 tpk_audio_set_volume(v);
+                volume_us = esp_timer_get_time();
                 ESP_LOGI(TAG, "Volume %d", v);
             }
             if (event.type == INPUT_EVENT_TYPE_NAVIGATION && event.args_navigation.state &&
                 event.args_navigation.key == BSP_INPUT_NAVIGATION_KEY_ESC) {
                 phase_end(&phase);
                 leave();
+            }
+            if (story && event.type == INPUT_EVENT_TYPE_SCANCODE) {
+                const unsigned code = event.args_scancode.scancode;
+                if (code == BSP_INPUT_SCANCODE_F && frame > 0) {
+                    fly_switch(&start_us);
+                    steered_us = esp_timer_get_time();
+                } else {
+                    fly_key(code);
+                }
             }
             if (event.type == INPUT_EVENT_TYPE_KEYBOARD && event.args_keyboard.ascii >= '0' &&
                 event.args_keyboard.ascii <= '9' && !story) {
@@ -741,6 +832,15 @@ void app_main(void) {
 
         if (run_s && esp_timer_get_time() - phase.start_us >= (int64_t)run_s * 1000000) {
             phase_end(&phase);
+            if (fly_alone) {
+                fly_switch(&start_us);
+                steered_us = esp_timer_get_time();
+                fly_alone  = camp_flying();
+                run_s      = fly_alone ? flight_s : 8;
+                volume_us  = steered_us;  // seen once, unattended too
+                phase_begin(&phase, 0);
+                continue;
+            }
             if (!bench_s || ++bench_step == (int)(sizeof(bench_copies) / sizeof(bench_copies[0]))) {
                 ESP_LOGI(TAG, "AUTORUN done");
                 leave();
@@ -759,8 +859,14 @@ void app_main(void) {
             tpk_display_present_wait();
             continue;
         }
+        if (camp_flying()) {
+            bool          land = false;
+            const int64_t now  = esp_timer_get_time();
+            if (fly_step((uint32_t)(now / 1000), &land)) steered_us = now;
+            if (land || now - steered_us > 300000000) fly_switch(&start_us);  // or five minutes and nobody steers
+        }
         uint32_t fade_k = 256;  // 256: no fade
-        if (phase.copies == 0) {
+        if (phase.copies == 0 && !camp_flying()) {
             uint32_t at, total;
             show_pass(start_us, &at, &total);
             if (at + 40 >= total) {  // black: before the music starts over
@@ -778,7 +884,7 @@ void app_main(void) {
             draw(pic, t_ms);
         }
         static bool dawn;
-        if (story && !dawn && camp_dark_done(t_ms)) {
+        if (story && !dawn && !camp_flying() && camp_dark_done(t_ms)) {
             dawn = true;
             xTaskCreatePinnedToCore(dawn_task, "dawn", 4096, NULL, 3, NULL, 0);
         }
@@ -787,6 +893,7 @@ void app_main(void) {
             ov->count = 0;
             if (story) {
                 camp_overlay(ov, t_ms);
+                if (volume_us && t0 - volume_us < 1500000) camp_overlay_volume(ov, tpk_audio_get_volume());
             } else if (phase.copies == 0) {
                 demo_overlay(ov, t_ms);
             }

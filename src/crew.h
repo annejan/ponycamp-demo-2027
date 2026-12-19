@@ -42,6 +42,8 @@ void crew_begin(void);
 void crew_add(int who, float x, float y, float z, float yaw, const pose_t* p);
 // All who were added, for stage_draw
 int crew_actors(stage_actor_t* const** actors);
+// Where `who` stands in this picture, how thick and how tall; 0: not there, or a thing
+int crew_body(int who, float foot[3], float* r, float* tall);
 // Their colours, for stage_actor_texture
 const uint16_t* crew_texture(void);
 // Where a point of a bone is now, in the world

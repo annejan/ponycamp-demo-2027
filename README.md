@@ -39,10 +39,16 @@ The badge (ESP-IDF 6.0.2, badge-bsp 2.0.3):
     make build DEVICE=tanmatsu
     make install DEVICE=tanmatsu
 
+Press F, at any moment, to leave the film and fly over the field yourself
+while the last party goes round and round; F again goes back to where the film
+was. W, A, S, D and the arrows fly and turn, space and C go up and down, E and
+Q look up and down. On the badge a USB mouse or a USB gamepad works too (Start
+lands). Go easy on the pony: she is shy.
+
 The desktop (SDL2), same C code:
 
     make -C desktop
-    ./desktop/story               # the story; Esc quits
+    ./desktop/story               # the story; F flies, Esc quits
     ./desktop/ponycamp            # the first show
     ./desktop/ponycamp --bench 600
 

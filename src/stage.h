@@ -123,6 +123,7 @@ typedef struct {
     stage_actor_t* const*    actors;
     int                      nactors;
     stage_light_t            light;
+    float                    still;  // 0 to 1: the pond is its own dark water, not a mirror (seen from above)
     int                      w, h;  // of the picture, its lines without a gap; 0: DEMO_W x DEMO_H, the most
 } stage_frame_t;
 

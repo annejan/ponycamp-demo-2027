@@ -206,6 +206,9 @@ static void set_mood(int m) {
 static float maxf(float a, float b) {  // fmaxf is a call into the library
     return a > b ? a : b;
 }
+static float minf(float a, float b) {
+    return a < b ? a : b;
+}
 static float clampf(float v, float lo, float hi) {
     return v < lo ? lo : v > hi ? hi : v;
 }
@@ -385,6 +388,133 @@ static void fireflies(float t, float x, float z, float wide, float high) {
 
 #include "story_song.h"  // when the song does what: T_..., and its words
 
+// --------------------------------------------------------- flying by hand
+
+static struct {
+    int      on, fresh;
+    uint32_t last;                // ms; 0: not yet
+    float    time;                // seconds in the air
+    float    pos[3], yaw, pitch;  // the eye
+    float    v[5];                // how fast it goes: it glides
+    float    pony[2], pony_yaw, steps, pony_v, wary;  // she keeps her distance
+} fly;
+static float film_yaw, film_pitch;  // the last picture's camera
+
+// What stands in the camp, in cells of 25 cm: a bit for each 25 cm up
+#define CELLS 72
+static uint32_t* solid;
+static void solid_init(void) {
+    solid = big_alloc(CELLS * CELLS * sizeof(*solid));
+    if (solid == NULL) return;
+    memset(solid, 0, CELLS * CELLS * sizeof(*solid));
+    for (int i = 0; i < C.nchunk; i++) {
+        const stage_chunk_t* c = &C.chunk[i];
+        if (c->mode != STAGE_OPAQUE) continue;
+        const uint16_t* ix = c->quads;
+        for (int n = 0; n < c->nq * 2 + c->nt; n++) {
+            static const uint8_t half[2][3] = {{0, 1, 2}, {0, 2, 3}};
+            const uint16_t*      q = n < c->nq * 2 ? ix + (n >> 1) * 4 : ix + c->nq * 4 + (n - c->nq * 2) * 3;
+            const uint8_t*       h = half[n < c->nq * 2 ? n & 1 : 0];
+            const float *a = c->verts + q[h[0]] * 5, *b = c->verts + q[h[1]] * 5, *d = c->verts + q[h[2]] * 5;
+            float u[3], w[3], uu = 0, ww = 0, uw = 0, e = 0;
+            for (int k = 0; k < 3; k++) u[k] = b[k] - a[k], w[k] = d[k] - a[k], uu += u[k] * u[k], ww += w[k] * w[k], uw += u[k] * w[k], e += (d[k] - b[k]) * (d[k] - b[k]);
+            const float most = maxf(maxf(uu, ww), e), area = sqrtf(maxf(0, uu * ww - uw * uw));
+            if (area < 0.05f * sqrtf(most)) continue;  // wires, ropes and thin poles: one slips past
+            const int s = 1 + (int)(sqrtf(most) / 0.15f);
+            for (int j = 0; j <= s; j++)
+                for (int k = 0; k <= s - j; k++) {
+                    const float f = (float)j / s, g = (float)k / s;
+                    const int   x = (int)((a[0] + u[0] * f + w[0] * g + 9) * 4), y = (int)((a[1] + u[1] * f + w[1] * g) * 4), z = (int)((a[2] + u[2] * f + w[2] * g + 9) * 4);
+                    if (x >= 0 && x < CELLS && z >= 0 && z < CELLS && y >= 1 && y < 32) solid[z * CELLS + x] |= 1u << y;
+                }
+        }
+    }
+}
+// How much is in the way round a point: the near plane's corners are 30 cm from the eye
+static int blocked(const float p[3]) {
+    const float far = p[0] * p[0] + p[2] * p[2];
+    if (far > 8.2f * 8.2f || p[1] > 5.2f || p[1] < ground(p[0], p[2]) + 0.30f || p[1] < 0.22f) return 1000;
+    int n = 0;
+    for (int i = 0; solid != NULL && i < 27; i++) {
+        const int x = (int)((p[0] + (i % 3 - 1) * 0.26f + 9) * 4), y = (int)((p[1] + (i / 3 % 3 - 1) * 0.22f) * 4), z = (int)((p[2] + (i / 9 - 1) * 0.26f + 9) * 4);
+        if (x >= 0 && x < CELLS && z >= 0 && z < CELLS && y >= 0 && y < 32) n += solid[z * CELLS + x] >> y & 1;
+    }
+    return n;
+}
+// Each way on its own: along a tent, not stuck to it; out of one is always possible
+static void fly_by(const float go[3]) {
+    for (int i = 0; i < 3; i++) {
+        const float was = fly.pos[i];
+        const int   n   = blocked(fly.pos);
+        fly.pos[i] += go[i];
+        const int m = blocked(fly.pos);
+        if (m > 0 && m >= n) fly.pos[i] = was;
+    }
+}
+
+int camp_flying(void) {
+    return fly.on;
+}
+void camp_fly(int on) {
+    if (on == fly.on) return;
+    memset(&fly, 0, sizeof(fly));
+    if (!on) return;
+    if (solid == NULL) solid_init();
+    fly.on = 1;
+    memcpy(fly.pos, N.eye, sizeof(fly.pos));
+    fly.pos[1] = maxf(fly.pos[1], ground(fly.pos[0], fly.pos[2]) + 0.4f);
+    fly.yaw = film_yaw, fly.pitch = film_pitch;
+    fly.pony[0] = -0.55f, fly.pony[1] = -1.80f, fly.pony_yaw = 0.3f;
+}
+void camp_fly_look(float yaw, float pitch) {
+    fly.yaw += yaw, fly.pitch = clampf(fly.pitch + pitch, -1.2f, 0.76f);  // the sky has a hole from 74 degrees up
+}
+void camp_fly_move(uint32_t now_ms, float ahead, float right, float up, float turn, float look) {
+    const float dt = fly.last ? clampf((now_ms - fly.last) / 1000.0f, 0, 0.1f) : 0, want[5] = {ahead * 3.0f, right * 2.4f, up * 1.8f, turn * 1.7f, look * 1.1f};
+    fly.last = now_ms, fly.time += dt;
+    for (int i = 0; i < 5; i++) fly.v[i] += (want[i] - fly.v[i]) * (1 - expf(-dt * 6));
+    camp_fly_look(fly.v[3] * dt, fly.v[4] * dt);
+    const float s = sinf(fly.yaw), c = cosf(fly.yaw), go[3] = {(s * fly.v[0] + c * fly.v[1]) * dt, (fly.v[2] + fly.v[0] * sinf(fly.pitch)) * dt, (c * fly.v[0] - s * fly.v[1]) * dt};
+    fly_by(go);
+    // at the edge the sky is lower: from high up one would see where the world ends
+    const float over = fly.pos[1] - 5.2f + 0.55f * maxf(0, sqrtf(fly.pos[0] * fly.pos[0] + fly.pos[2] * fly.pos[2]) - 4.5f);
+    if (over > 0) fly_by((const float[3]){0, -over * minf(1, dt * 8), 0});
+    // who moves, and the fire, push the eye aside
+    for (int i = -1; i < CREW_COUNT; i++) {
+        float mid[3] = {0, 0, 0}, r = 0.85f, tall = 1.2f;
+        if (i >= 0 && !crew_body(i, mid, &r, &tall)) continue;
+        mid[1] = clampf(fly.pos[1], mid[1], mid[1] + tall);
+        const float d[3] = {fly.pos[0] - mid[0], fly.pos[1] - mid[1], fly.pos[2] - mid[2]}, l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        if (l >= r || l < 0.01f) continue;
+        const float k = (r - l) / l * minf(1, dt * 8), out[3] = {d[0] * k, d[1] * k, d[2] * k};
+        fly_by(out);
+    }
+    // The pony: somebody near and low makes her stop and look; nearer, and she
+    // steps back, a little way round the fire. Alone again she comes back.
+    const float ex = fly.pos[0] - fly.pony[0], ez = fly.pos[2] - fly.pony[1], d = sqrtf(ex * ex + ez * ez) + 0.01f;
+    const int   low = fly.pos[1] < 2.4f;
+    fly.wary += ((low ? 1 - smooth(2.2f, 3.0f, d) : 0) - fly.wary) * (1 - expf(-dt * 5));
+    float wx = 0, wz = 0;
+    if (low && d < 1.45f) wx = -ex / d, wz = -ez / d;
+    else if (d > 2.6f || !low) {
+        const float hx = -0.55f - fly.pony[0], hz = -1.80f - fly.pony[1], h = sqrtf(hx * hx + hz * hz);
+        if (h > 0.08f) wx = hx / h, wz = hz / h;
+    }
+    const float nx = fly.pony[0] + wx * dt * 0.8f, nz = fly.pony[1] + wz * dt * 0.8f, fire = sqrtf(nx * nx + nz * nz);
+    const int   free = fire > 1.75f && nx > -2.2f && nx < 0.35f && nz > -3.0f && nz < -1.2f;
+    const float v = (wx != 0 || wz != 0) && free ? 1 : 0;
+    if (v > 0) fly.pony[0] = nx, fly.pony[1] = nz, fly.steps += dt * 0.8f / 0.55f * (wx * sinf(fly.pony_yaw) + wz * cosf(fly.pony_yaw) < 0 ? -1 : 1);
+    fly.pony_v += (v - fly.pony_v) * (1 - expf(-dt * 8));
+}
+// How far to turn a head to see the eye, when it is near
+static float glance(float x, float z, float yaw, float near, float most) {
+    if (!fly.on) return 0;
+    const float dx = fly.pos[0] - x, dz = fly.pos[2] - z, d = sqrtf(dx * dx + dz * dz);
+    float       a = fmodf(atan2f(dx, dz) - yaw + 5 * PI, 2 * PI) - PI;
+    // right behind its back it cannot choose a side
+    return clampf(a, -most, most) * (1 - smooth(2.6f, 3.1f, fabsf(a))) * (1 - smooth(near * 0.7f, near, d));
+}
+
 // Where they stand when they dance: round the fire, the side to the pond open
 static const struct {
     float deg, r;  // from the north, clockwise
@@ -472,6 +602,7 @@ static void people(float t, float b) {
             move_stand(&q, t, s);
             pose_mix(&p, &p, &q, 0.45f);
         }
+        p.j[P_HEAD].a[1] += glance(pos[0], pos[1], yaw, 2.6f, 1.0f);
         crew_add(i, pos[0], ground(pos[0], pos[1]), pos[1], yaw, &p);
     }
 }
@@ -480,6 +611,17 @@ static void pony(float t, float b) {
     static const float A[2] = {PONY_A}, B[2] = {PONY_B}, Cc[2] = {PONY_C}, D[2] = {PONY_D};
     float  pos[2], yaw, steps, v;
     pose_t p;
+    if (fly.on) {
+        pose_t q;
+        yaw = fly.pony_yaw + 0.25f * sinf(b * PI / 8) * (1 - fly.wary);
+        move_horse(&p, t, 0.2f, 0, 0);
+        move_horse_dance(&p, b);
+        move_horse(&q, t, 0.2f, glance(fly.pony[0], fly.pony[1], yaw, 4, 1.3f), 0.1f * sinf(t * 0.9f));  // it must be something
+        pose_mix(&p, &p, &q, clampf(maxf(fly.wary, fly.pony_v), 0, 1));
+        move_horse_walk(&p, fly.steps, fly.pony_v);
+        crew_add(PONY, fly.pony[0], ground(fly.pony[0], fly.pony[1]), fly.pony[1], yaw, &p);
+        return;
+    }
     if (t >= T_DAWN) {  // asleep with the others
         move_horse_sleep(&p, t);
         crew_add(PONY, -0.75f, ground(-0.75f, -1.7f), -1.7f, 0.9f, &p);
@@ -542,6 +684,7 @@ static void others(float t, float b) {
             move_horse(&p, t, i * 0.5f + 0.1f, 0.3f * sinf(t * 0.6f + i * 2), t < T_SPARK ? 0.9f : 0);
             if (party) move_horse_dance(&p, b + i);
         }
+        p.j[H_NECK].a[1] += 0.45f * glance(x, z, yaw, 3, 1.2f), p.j[H_HEAD].a[1] += 0.55f * glance(x, z, yaw, 3, 1.2f);
         crew_add(i ? PATCH : BROWN, x, ground(x, z), z, yaw, &p);
     }
     // the goat and the cable
@@ -569,6 +712,7 @@ static void others(float t, float b) {
         gx = 1.55f, gz = -2.05f, gyaw = atan2f(-gx, -gz);
         if (t < T_OUTRO) move_horse_dance(&p, b + 1);
     }
+    p.j[H_NECK].a[1] += 0.45f * glance(gx, gz, gyaw, 3, 1.2f), p.j[H_HEAD].a[1] += 0.55f * glance(gx, gz, gyaw, 3, 1.2f);
     crew_add(GOAT, gx, ground(gx, gz), gz, gyaw, &p);
     // the peacock on the hay: opens his fan at the drop, shuts it when the light goes
     float fan = smooth(T_DROP, T_DROP + 0.7f, t) * (1 - smooth(T_CUT, T_CUT + 0.25f, t)) + smooth(T_BACK, T_BACK + 0.5f, t) * (1 - smooth(T_OUTRO + 2, T_OUTRO + 4, t));
@@ -641,6 +785,7 @@ static const shot_t shots[] = {
     {T_DAWN + 7, {0.55f, 0.75f, -3.1f}, {-0.9f, 0.35f, -1.4f}, {0.35f, 0.65f, -2.9f}, {-0.8f, 0.38f, -1.5f}, 600, 0},
     {T_DAWN + 13, {2.8f, 1.8f, -5.4f}, {-0.3f, 0.9f, 0.0f}, {1.8f, 3.4f, -7.6f}, {-0.1f, 1.6f, 1.0f}, 560, 1},
 };
+static const shot_t flying = {0, {0}, {0}, {0}, {0}, 530, 1};  // the eye is camp_fly_move()'s
 #define SHOTS ((int)(sizeof(shots) / sizeof(shots[0])))
 
 // The sizes: 2 and 2.5 times to the panel. The words are always 800x480.
@@ -705,6 +850,7 @@ static void state(float t) {
     if (t >= T_DROP2 && t < T_DAWN) N.flies = smooth(T_DROP2, T_DROP2 + 8, t);
     N.fade = smooth(0.3f, 4.0f, t) * (1 - smooth(T_DAWN - 1.5f, T_DAWN - 0.1f, t) * (t < T_DAWN)) * (1 - smooth(T_END - 3.5f, T_END - 0.3f, t));
     if (t >= T_DAWN) N.fade *= smooth(T_DAWN, T_DAWN + 2.5f, t);
+    if (fly.on) N.flies = 0.7f;
 }
 
 uint32_t camp_length_ms(void) {
@@ -782,13 +928,16 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
     float     pos[3], at[3];
     const shot_t* shot = camera(t, pos, at);
     pos[1] = maxf(pos[1] + ground(pos[0], pos[2]) * 0.5f, ground(pos[0], pos[2]) + 0.16f);
+    if (fly.on) shot = &flying, memcpy(pos, fly.pos, sizeof(pos));
 #ifndef ESP_PLATFORM
     const char* look = getenv("CAMP_LOOK");  // x,y,z,x,y,z: a camera by hand
     if (look) sscanf(look, "%f,%f,%f,%f,%f,%f", &pos[0], &pos[1], &pos[2], &at[0], &at[1], &at[2]);
 #endif
     memcpy(N.eye, pos, sizeof(N.eye));
     const float  dx = at[0] - pos[0], dy = at[1] - pos[1] - 0.012f * thud, dz = at[2] - pos[2];
-    const stage_cam_t cam = {.pos = {pos[0], pos[1], pos[2]}, .yaw = atan2f(dx, dz), .pitch = atan2f(dy, sqrtf(dx * dx + dz * dz)), .focal = shot->focal / 512.0f};
+    stage_cam_t cam = {.pos = {pos[0], pos[1], pos[2]}, .yaw = atan2f(dx, dz), .pitch = atan2f(dy, sqrtf(dx * dx + dz * dz)), .focal = shot->focal / 512.0f};
+    if (fly.on) cam.yaw = fly.yaw, cam.pitch = fly.pitch;
+    else film_yaw = cam.yaw, film_pitch = cam.pitch;
 
     // The fire breathes: slow and quick flicker, and a push on the beat
     const float heat  = 1.0f + 0.10f * kick;
@@ -832,6 +981,7 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
     };
     for (int k = 0; k < 3; k++) f.light.sun[k] = dir[C.now][k] * sun[C.now] * N.fade;
     setup_us = clock_us != NULL ? (uint32_t)(clock_us() - t0) : 0;
+    if (fly.on) f.still = smooth(-0.35f, -0.75f, fly.pitch - 0.04f * maxf(0, fly.pos[1] - 1.5f));
     choose_size(fb, shot->crowded, &f.w, &f.h);
     stage_draw(fb, &f);
 }
@@ -845,15 +995,16 @@ uint32_t camp_setup_us(void) {
 
 // ---------------------------------------------------------------- the words
 
+#define LINES (WORDS + 35)  // the last 11: how loud
 static uint32_t words_frame;  // counts the pictures
 static const ov_image_t* text(int id, const text_font_t* font, const char* s) {
     static struct {
         ov_image_t* img;
         uint32_t    frame;
-    } made[WORDS + 24];
+    } made[LINES];
     if (made[id].img == NULL) {
         // the lines of a while ago make room: no picture on its way to the panel has them
-        for (int i = 0; i < WORDS + 24; i++) {
+        for (int i = 0; i < LINES; i++) {
             if (made[i].img != NULL && words_frame - made[i].frame > 30) overlay_image_free(made[i].img), made[i].img = NULL;
         }
         made[id].img = overlay_text_a8_fit(font, s, 690);
@@ -875,11 +1026,37 @@ static float shown(float t, float from, float to, float soft) {
     return smooth(from, from + soft, t) * (1 - smooth(to - soft, to, t));
 }
 
+// A line as long as it is loud, on a dark one
+static const ov_image_t* line(int w) {
+    static ov_image_t* made[11];
+    ov_image_t**       img = &made[w / 24];
+    if (*img == NULL && (*img = overlay_image_alloc_a8(w, 8)) != NULL)
+        for (int i = 0; i < w * 8; i++) (*img)->a8[i] = 255;
+    return *img;
+}
+void camp_overlay_volume(struct ov_frame_s* f, int percent) {
+    char      s[24];
+    const int n = percent < 0 ? 0 : percent > 100 ? 10 : percent / 10;
+    snprintf(s, sizeof(s), "Volume %d%%", percent);
+    words(f, WORDS + 24 + n, &font_small_hi, s, 2, 1, 0xFFF2D8);
+    const ov_image_t *all = line(240), *on = n > 0 ? line(n * 24) : NULL;
+    if (all != NULL) overlay_add_a8(f, all, (OV_W - 240) / 2, 42, 240, 8, 150, 0x000000);
+    if (on != NULL) overlay_add_a8(f, on, (OV_W - 240) / 2, 42, n * 24, 8, 255, 0xFFC44D);
+}
+
 void camp_overlay(struct ov_frame_s* f, uint32_t t_ms) {
     const float    t     = t_ms / 1000.0f;
     const uint32_t cream = 0xFFF2D8, gold = 0xFFC44D;
     int            id = WORDS;
     words_frame++;
+    if (fly.on) {  // the keys, for a moment
+        const float k = shown(fly.time, 0.3f, 9, 0.5f);
+        words(f, WORDS + 20, &font_small_hi, "WASD: fly  *  arrows: ahead, turn", 342, k, cream);
+        words(f, WORDS + 21, &font_small_hi, "Space, C: up, down  *  E, Q: look", 384, k, cream);
+        words(f, WORDS + 22, &font_small_hi, "F: back to the story", 426, k, gold);
+        return;
+    }
+    words(f, WORDS + 23, &font_small_hi, "Press F to fly", 160, shown(t, T_DAWN + 13, T_END - 1, 1), cream);
     if (logo != NULL) {
         const float k = shown(t, -1, T_TITLE - 0.3f, 0.7f);
         if (k > 0.01f) overlay_add(f, logo, (OV_W - logo->w) / 2, 60, logo->w, logo->h, (int)(k * 255), false);

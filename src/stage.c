@@ -1380,6 +1380,7 @@ static HOT void mirror(int xa, int xb) {
     const float    t    = S.f->set->t;
     uint32_t       last = 0x0882;  // the night sky, where nothing is known
     uint16_t       line[DEMO_W / 2];
+    const uint32_t own  = (uint32_t)(S.f->still * 3 + 0.5f);
     for (int y = shore_y0; y < S.h; y++) {
         uint16_t*   out  = S.fb + y * S.w;
         const float near = (float)(y - shore_y0 + 4) / (float)(S.h - shore_y0 + 4);  // 0 far, 1 at our feet
@@ -1388,7 +1389,7 @@ static HOT void mirror(int xa, int xb) {
         const float wave = sinf(ph * 2.1f + t * 2.3f) + 0.6f * sinf(ph * 3.7f - t * 1.7f);
         const int   dy   = (int)(wave * (0.6f + 3.5f * near));
         const int   amp  = (int)((0.4f + 3.0f * near) * 516);  // of 127 to 16.16
-        const uint32_t k = 8 * (225 - (int)(70.0f * near)) / 64;  // of 32: looking down into it, it mirrors less
+        const uint32_t k = (uint32_t)((float)(8 * (225 - (int)(70.0f * near)) / 64) * (1 - S.f->still));  // of 32: looking down into it, it mirrors less
         uint32_t    a = (uint32_t)(int32_t)((ph * 1.3f + t * 1.9f) * (65536 * 256 / 6.2831853f)) + (uint32_t)xa * 133506u;
         memcpy(line, out + xa, (size_t)(xb - xa) * 2);
         for (int x = xa; x < xb; x++, a += 133506u) {  // 0.05 a pixel
@@ -1402,7 +1403,7 @@ static HOT void mirror(int xa, int xb) {
             if (c == WATER_KEY || (S.near[sy >> 1][sx >> 4] >> ((sx >> 1) & 7) & 1)) c = last;
             last             = c;
             const uint32_t s = (((c | c << 16) & 0x07E0F81Fu) * k >> 5 & 0x07E0F81Fu);
-            out[x]           = add565((s | s >> 16) & 0xFFFF, 0, 1, 1);
+            out[x]           = add565((s | s >> 16) & 0xFFFF, 0, 1 + own * 2, 1 + own);
         }
     }
 }

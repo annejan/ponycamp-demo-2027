@@ -29,3 +29,7 @@ uint32_t music_length_ms(void);
 // Blocks the reader had not delivered in time (silence played instead)
 uint32_t music_underruns(void);
 bool     music_playing(void);
+// Goes on from `ms`; from `to` on it starts again at `from`, to the sample.
+// to 0: it plays to the end of the file. music_ms() is the place in the file
+// from then on, and at once.
+void music_go(uint32_t ms, uint32_t from, uint32_t to);

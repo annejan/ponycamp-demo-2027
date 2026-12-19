@@ -539,3 +539,29 @@ first cache. So the 400x240 crowded shots stay out of reach this way.
   symptoms/6-slow.md.
 - Likely (not yet confirmed): a PPA SRM with alpha_scale_ratio 0 fails (the overlay's 2-5 "PPA failures" a run, since the fades came in): skip items with
   alpha 0. Source: main/ppa_overlay.c, 78c60a4. Badge: the failures yes, the cause not checked. Belongs: port-game display.md.
+
+### F to fly (2026-12-20, branch fly)
+
+- F leaves the film for a free camera in the last party. The music goes round
+  16 bars, 124.365 to 154.841 s (music_go() in src/music.c, to the sample),
+  so film time stays the music's place and the dancers keep the beat. F again
+  seeks back. The dawn is not loaded in the air: the dark must stay in memory
+  for a landing before it.
+- The fence (src/camp.c): a grid of 25 cm cells made from the set's own
+  triangles, a ring of 8.2 m, a ceiling of 5.2 m that comes down towards the
+  edge (from high up there one sees where the ground ends). Checked with
+  42,000 random pictures (never inside anything) and 5,640 views from the
+  ring (no black).
+- The sky ends at 74.5 degrees. Looking straight up showed a hole with old
+  tiles in it, "a weird pacman in the sky" (the human, at the badge): look up
+  stops at 0.76 rad. The first scan for black missed it, since it did not
+  look up and the hole holds old pictures, not black.
+- Badge, scripted flights of 50 and 40 s: 19.5 ms a picture on average, 49.5
+  and 49.8 fps, worst 42.4 ms, 1 picture over 40 ms in each, 0 underruns.
+  Internal memory 56 KB free before, 41 KB with USB started. The mouse, the
+  gamepad and the keys themselves need a human.
+- The volume keys show how loud it is (from Nurds & New).
+- Unattended: autorun "fly" and the seconds: 5 s of film, the flight, 8 s of film.
+- A free camera in a set made for fixed shots needs a scan from everywhere the
+  eye can be, in every direction it can turn, the zenith too. Source: this
+  branch. Badge: yes. Belongs: port-game `references/playtest.md`.

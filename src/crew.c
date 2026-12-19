@@ -100,6 +100,18 @@ int crew_actors(stage_actor_t* const** actors) {
     return W.nhere;
 }
 
+int crew_body(int who, float foot[3], float* r, float* tall) {
+    if (who > PEACOCK) return 0;
+    for (int i = 0; i < W.nhere; i++)
+        if (W.here[i] == &W.actor[who]) {
+            memcpy(foot, W.here[i]->pos, 3 * sizeof(float));
+            *r    = who < PEOPLE ? 0.55f : who < GOAT ? 0.85f : 0.60f;
+            *tall = who < PEOPLE ? 1.75f : who < GOAT ? 1.35f : 0.80f;
+            return 1;
+        }
+    return 0;
+}
+
 // parent * (move by `at`, turn, size)
 static void joint(const float P[3][4], const float at[3], const joint_t* j, float s, float M[3][4]) {
     const float sx = sinf(j->a[0]), cx = cosf(j->a[0]), sy = sinf(j->a[1]), cy = cosf(j->a[1]), sz = sinf(j->a[2]), cz = cosf(j->a[2]);

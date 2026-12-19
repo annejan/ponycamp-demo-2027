@@ -91,6 +91,7 @@ static void picture(uint32_t t) {
     ov.count = 0;
     camp_render(fb, t);
     camp_overlay(&ov, t);
+    if (getenv("CAMP_VOLUME")) camp_overlay_volume(&ov, atoi(getenv("CAMP_VOLUME")));
     camp_size(fb, &w, &h);
     if (w != DEMO_W) {
         enlarge();
@@ -101,7 +102,7 @@ static void picture(uint32_t t) {
 }
 
 int main(int argc, char** argv) {
-    const char* shot = NULL;
+    const char *shot = NULL, *flight = NULL;
     uint32_t    at = 0, from = 0, to = 0;
     int         fps = 0, bench = 0, mute = 0;
     for (int i = 1; i < argc; i++) {
@@ -111,6 +112,7 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--from") == 0 && more) from = (uint32_t)atoi(argv[++i]);
         else if (strcmp(argv[i], "--to") == 0 && more) to = (uint32_t)atoi(argv[++i]);
         else if (strcmp(argv[i], "--video") == 0 && more) fps = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--fly") == 0 && more) flight = argv[++i];
         else if (strcmp(argv[i], "--bench") == 0) bench = 1;
         else if (strcmp(argv[i], "--mute") == 0) mute = 1;
         else if (strcmp(argv[i], "--small") == 0) camp_set_size(CAMP_SMALL);
@@ -132,6 +134,16 @@ int main(int argc, char** argv) {
     stage_set_clock(clock_us);
     stage_set_worker(worker_start, worker_join);
 
+    if (flight != NULL) {  // --fly, from --at: a letter for each 0.1 s: wasd, space, c; l, r turn; u, n look up, down; . waits
+        uint32_t ms = 1, t = CAMP_PARTY_FROM;
+        picture(at);
+        camp_fly(1);
+        for (const char* f = flight; *f; f++) {
+            for (int i = 0; i < 3; i++, ms += 33, t += 33)
+                camp_fly_move(ms, (*f == 'w') - (*f == 's'), (*f == 'd') - (*f == 'a'), (*f == ' ') - (*f == 'c'), (*f == 'r') - (*f == 'l'), (*f == 'u') - (*f == 'n')), camp_render(fb, t);
+        }
+        at = t;
+    }
     if (shot != NULL) {
         picture(at);
         FILE* f = fopen(shot, "wb");
@@ -192,15 +204,35 @@ int main(int argc, char** argv) {
         pthread_create(&reader, NULL, music_reader, NULL);
         if (SDL_OpenAudio(&want, NULL) == 0) SDL_PauseAudio(0), music = 1;
     }
-    const uint32_t start = SDL_GetTicks();
+    uint32_t start = SDL_GetTicks() - from, film = 0;
+    int f_key = 0;
     for (;;) {
         SDL_Event e;
-        while (SDL_PollEvent(&e))
+        while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_KEYDOWN && !e.key.repeat && e.key.keysym.sym == SDLK_f) f_key = 1;
             if (e.type == SDL_QUIT || (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE)) {
                 SDL_Quit();
                 return 0;
             }
-        const uint32_t t = music ? music_ms() : SDL_GetTicks() - start + from;
+        }
+        const uint32_t t = music ? music_ms() : camp_flying() ? CAMP_PARTY_FROM + (SDL_GetTicks() - start) % (CAMP_PARTY_TO - CAMP_PARTY_FROM) : SDL_GetTicks() - start;
+        if (f_key) {  // F: fly, and back to where the film was
+            f_key = 0;
+            if (!camp_flying()) film = t;
+            camp_fly(!camp_flying());
+            SDL_SetRelativeMouseMode(camp_flying() ? SDL_TRUE : SDL_FALSE);
+            music_go(camp_flying() ? CAMP_PARTY_FROM : film, CAMP_PARTY_FROM, camp_flying() ? CAMP_PARTY_TO : 0);
+            start = SDL_GetTicks() - (camp_flying() ? 0 : film);
+            continue;
+        }
+        if (camp_flying()) {
+            const Uint8* k = SDL_GetKeyboardState(NULL);
+            int          mx = 0, my = 0;
+            SDL_GetRelativeMouseState(&mx, &my);
+            camp_fly_look(mx * 0.0022f, my * -0.0022f);
+            camp_fly_move(SDL_GetTicks(), (float)((k[SDL_SCANCODE_W] | k[SDL_SCANCODE_UP]) - (k[SDL_SCANCODE_S] | k[SDL_SCANCODE_DOWN])), (float)(k[SDL_SCANCODE_D] - k[SDL_SCANCODE_A]),
+                          (float)(k[SDL_SCANCODE_SPACE] - k[SDL_SCANCODE_C]), (float)(k[SDL_SCANCODE_RIGHT] - k[SDL_SCANCODE_LEFT]), (float)(k[SDL_SCANCODE_E] - k[SDL_SCANCODE_Q]));
+        }
         if (t >= camp_length_ms()) break;
         picture(t);
         SDL_UpdateTexture(tex, NULL, panel, OV_W * 2);

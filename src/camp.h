@@ -30,3 +30,15 @@ void        camp_size(const uint16_t* fb, int* w, int* h);
 enum { CAMP_AS_PLANNED, CAMP_LARGE, CAMP_SMALL };
 void        camp_set_size(int which);  // for measurements
 void        camp_overlay(struct ov_frame_s* f, uint32_t t_ms);
+// How loud it is, at the top; after camp_overlay()
+void        camp_overlay_volume(struct ov_frame_s* f, int percent);
+// Out of the film, and fly over the field by hand, from where its camera is.
+// Meanwhile the time goes round and round from CAMP_PARTY_FROM to _TO, in the
+// last party: music_go() does that. camp_fly(0): back to the film.
+#define CAMP_PARTY_FROM 124365u  // 16 bars
+#define CAMP_PARTY_TO   154841u
+void camp_fly(int on);
+int  camp_flying(void);
+void camp_fly_look(float yaw, float pitch);  // at once, radians: a mouse
+// Once a picture: how the sticks stand, each -1 to 1
+void camp_fly_move(uint32_t now_ms, float ahead, float right, float up, float turn, float look);

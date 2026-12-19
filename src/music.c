@@ -24,6 +24,14 @@ static struct {
     int16_t  prev[2];            // the frame before pcm[pcm_i]
     uint32_t frac, step;         // 16.16 between prev and pcm[pcm_i]
     uint64_t frames_out;
+    // where each block in the ring belongs: its place in the file, the first
+    // and last frame of it to play, and after which music_go() it was read
+    struct {
+        uint32_t block, from, to, go;
+        bool     jump;  // not the one after the last
+    } slot[RING_BLOCKS];
+    volatile uint32_t go_ms, loop_a, loop_b, gone;  // music_go(); loop_a and _b in frames of the file
+    uint32_t          read_go, play_go;
     uint32_t underruns;
     bool     open;
 } m;
@@ -114,10 +122,24 @@ bool music_playing(void) {
 bool music_pump(void) {
     if (!m.open) return false;
     if (m.head - __atomic_load_n(&m.tail, __ATOMIC_ACQUIRE) >= RING_BLOCKS) return false;
-    if (m.read_pos >= m.data_len) {  // loop
+    const uint32_t go = __atomic_load_n(&m.gone, __ATOMIC_ACQUIRE), spb = (uint32_t)m.samples_per_block;
+    uint32_t       from = 0, to = spb;
+    bool           jump = false;
+    if (go != m.read_go) {  // music_go()
+        const uint32_t at = (uint32_t)((uint64_t)m.go_ms * m.rate / 1000);
+        m.read_go = go, m.read_pos = at / spb * m.block_align, from = at % spb, jump = true;
+        if (m.read_pos >= m.data_len) m.read_pos = 0, from = 0;
+        fseek(m.f, (long)(m.data_start + m.read_pos), SEEK_SET);
+    } else if (m.loop_b != 0 && m.read_pos / m.block_align * spb >= m.loop_b) {
+        m.read_pos = m.loop_a / spb * m.block_align, from = m.loop_a % spb, jump = true;
+        fseek(m.f, (long)(m.data_start + m.read_pos), SEEK_SET);
+    } else if (m.read_pos >= m.data_len) {  // loop
         m.read_pos = 0;
         fseek(m.f, (long)m.data_start, SEEK_SET);
     }
+    const uint32_t block = m.read_pos / m.block_align, slot = m.head % RING_BLOCKS;
+    if (m.loop_b != 0 && (block + 1) * spb > m.loop_b) to = m.loop_b - block * spb;
+    m.slot[slot].block = block, m.slot[slot].from = from, m.slot[slot].to = to, m.slot[slot].go = go, m.slot[slot].jump = jump;
     uint8_t* dst = m.ring + (size_t)(m.head % RING_BLOCKS) * m.block_align;
     size_t   n   = fread(dst, 1, m.block_align, m.f);
     if (n < m.block_align) memset(dst + n, 0, m.block_align - n);
@@ -148,8 +170,12 @@ static inline int16_t ima_nibble(int* pred, int* index, int nib) {
     return (int16_t)*pred;
 }
 
-// The next block from the ring into m.pcm; false when the reader is behind
-static bool next_block(void) {
+// The next block from the ring into m.pcm; false when the reader is behind.
+// `done`: the frames of this call so far, not in frames_out yet
+static bool next_block(int done) {
+    // what was read before the last music_go() is not played
+    const uint32_t go = __atomic_load_n(&m.gone, __ATOMIC_ACQUIRE);
+    while (__atomic_load_n(&m.head, __ATOMIC_ACQUIRE) != m.tail && m.slot[m.tail % RING_BLOCKS].go != go) __atomic_store_n(&m.tail, m.tail + 1, __ATOMIC_RELEASE);
     if (__atomic_load_n(&m.head, __ATOMIC_ACQUIRE) == m.tail) return false;
     const uint8_t* b  = m.ring + (size_t)(m.tail % RING_BLOCKS) * m.block_align;
     const int      ch = m.channels;
@@ -179,9 +205,14 @@ static bool next_block(void) {
             }
         }
     }
+    const uint32_t slot = m.tail % RING_BLOCKS, from = m.slot[slot].from;
+    m.pcm_n = (int)m.slot[slot].to;
+    m.pcm_i = (int)from;
+    if (m.slot[slot].jump) {
+        m.frames_out = ((uint64_t)m.slot[slot].block * (uint64_t)m.samples_per_block + from) * m.out_rate / m.rate - (uint64_t)done;
+        __atomic_store_n(&m.play_go, go, __ATOMIC_RELEASE);
+    }
     __atomic_store_n(&m.tail, m.tail + 1, __ATOMIC_RELEASE);
-    m.pcm_n = m.samples_per_block;
-    m.pcm_i = 0;
     return true;
 }
 
@@ -191,6 +222,7 @@ void music_fill(int16_t* out, int frames) {
         return;
     }
     const int ch = m.channels;
+    if (m.play_go != m.gone) m.pcm_i = m.pcm_n;  // music_go(): not a frame more of this
     for (int i = 0; i < frames; i++) {
         while (m.frac >= 65536) {
             m.frac -= 65536;
@@ -200,8 +232,8 @@ void music_fill(int16_t* out, int frames) {
                 m.pcm_i++;
             }
         }
-        if (m.pcm_i >= m.pcm_n && !next_block()) {
-            m.underruns++;
+        if (m.pcm_i >= m.pcm_n && !next_block(i)) {
+            if (m.play_go == m.gone) m.underruns++;  // after music_go() the card takes a moment
             memset(out + i * 2, 0, (size_t)(frames - i) * 4);
             m.frames_out += (uint64_t)(frames - i);
             return;
@@ -215,7 +247,15 @@ void music_fill(int16_t* out, int frames) {
     m.frames_out += (uint64_t)frames;
 }
 
+void music_go(uint32_t ms, uint32_t from, uint32_t to) {
+    if (!m.open) return;
+    m.loop_a = (uint32_t)((uint64_t)from * m.rate / 1000), m.loop_b = (uint32_t)((uint64_t)to * m.rate / 1000);
+    m.go_ms  = ms;
+    __atomic_store_n(&m.gone, m.gone + 1, __ATOMIC_RELEASE);
+}
+
 uint32_t music_ms(void) {
+    if (__atomic_load_n(&m.play_go, __ATOMIC_ACQUIRE) != m.gone) return m.go_ms;  // on its way there
     return m.out_rate ? (uint32_t)(m.frames_out * 1000 / m.out_rate) : 0;
 }
 
