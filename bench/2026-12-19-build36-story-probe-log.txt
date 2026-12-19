@@ -1,0 +1,190 @@
+I (3254) ponycamp: PonyCamp demo 2027 v0.1.20-16-g56573ad, ELF a6b643e13, 400x240, z-buffer 2, main on core 0
+I (3304) tpk_display: Panel 480x800, PPA, double buffered
+I (3304) tpk_display: Picture 400x240 at 2.0000x by 2.0000x as 480x800 at 0,0
+I (3334) ponycamp: Before the story: PSRAM 30934564 free, largest 30932992
+I (3554) ponycamp: /sd/ponycamp/story/defeest.ov: 461452 bytes in 216 ms, loaded
+I (12024) ponycamp: /sd/ponycamp/story/set.bin: 19644224 bytes in 8472 ms, loaded
+I (13744) ponycamp: /sd/ponycamp/story/dark.bin: 4028736 bytes in 1715 ms, loaded
+I (14454) ponycamp: /sd/ponycamp/story/crew.bin: 1288932 bytes in 714 ms, loaded
+I (14474) ponycamp: Music: 185957 ms a loop, playing
+I (14474) ponycamp: 0 meshes
+I (14544) ponycamp: AUTORUN start: probe, 0 s
+I (14544) ponycamp: AUTORUN start: probe
+I (14544) ponycamp: PROBE from 0 s to 12 s
+I (19134) ponycamp: PROBE as shown       render 32.57 ms (worst 40.13): sky 0.00, scene 1.21 (left 29.89, right 29.84); 87555 pixels, 2740 triangles a frame
+I (19134) ponycamp: PROBE   core 0: vertices 3.41 ms, triangles 3.78, bins 0.25 | sky 0.88, raster 18.78, particles 1.52, copy 1.13 | 5156 vertices, 1036 triangles set up
+I (19134) ponycamp: PROBE   core 1: vertices 3.35 ms, triangles 3.73, bins 0.26 | sky 0.87, raster 18.73, particles 1.54, copy 1.02 | 4895 vertices, 1017 triangles set up
+I (19134) ponycamp: PROBE ms from   2 s:   34  34  34  36  35  37  37  33  34  35  35  35  36  23  22
+I (19134) ponycamp: PROBE ms from  22 s:   23  30  30  31  22  22  29  29  30  31  32  34  34  29  30
+I (19134) ponycamp: PROBE ms from  42 s:   28  29  29  33  31  39  35  33  30  31  31  28  28  27  28
+I (19134) ponycamp: PROBE ms from  62 s:   32  34  28  30  30  30  34  33  32  30  30  30  36  36  31
+I (19134) ponycamp: PROBE ms from  82 s:   27  36  35  34  32  32  32  34  36  32  31  34  33  33  29
+I (19134) ponycamp: PROBE ms from 102 s:   31  32  31  31  30  29  30  33  32  32  27  28  32  31  31
+I (19134) ponycamp: PROBE ms from 122 s:   37  36  35  32  33  33  35  35  34  29  32  40  37  37  31
+I (19134) ponycamp: PROBE ms from 142 s:   35  35  35  31  31  33  34  36  33  35  36  36  34  34  34
+I (19134) ponycamp: METER c0 scene             0.31 ms,     2 k instructions,     77 lines from L2,     37 from PSRAM,    53 of code
+I (19134) ponycamp: METER c0 lights            0.51 ms,    47 k instructions,     94 lines from L2,      0 from PSRAM,    62 of code
+I (19134) ponycamp: METER c0 crew              0.85 ms,    56 k instructions,    235 lines from L2,    117 from PSRAM,   130 of code
+I (19134) ponycamp: METER c0 sort              0.27 ms,    29 k instructions,    191 lines from L2,      1 from PSRAM,    40 of code
+I (19134) ponycamp: METER c0 bones             0.13 ms,    15 k instructions,    172 lines from L2,      8 from PSRAM,    13 of code
+I (19134) ponycamp: METER c0 shadows           0.96 ms,   153 k instructions,    699 lines from L2,    259 from PSRAM,    15 of code
+I (19134) ponycamp: METER c0 actor vertices    0.90 ms,   151 k instructions,    634 lines from L2,    214 from PSRAM,     4 of code
+I (19134) ponycamp: METER c0 actor triangles   1.17 ms,   216 k instructions,    816 lines from L2,    238 from PSRAM,    32 of code
+I (19134) ponycamp: METER c0 set vertices      1.42 ms,   169 k instructions,   1168 lines from L2,    438 from PSRAM,     6 of code
+I (19134) ponycamp: METER c0 set triangles     2.19 ms,   447 k instructions,   1127 lines from L2,    438 from PSRAM,    21 of code
+I (19134) ponycamp: METER c0 tufts             0.42 ms,    54 k instructions,    384 lines from L2,    186 from PSRAM,     6 of code
+I (19134) ponycamp: METER c0 bins              0.25 ms,    67 k instructions,    109 lines from L2,     33 from PSRAM,     2 of code
+I (19134) ponycamp: METER c0 clear             0.32 ms,    73 k instructions,   1234 lines from L2,      0 from PSRAM,     5 of code
+I (19134) ponycamp: METER c0 shade             0.56 ms,   110 k instructions,    952 lines from L2,    108 from PSRAM,     1 of code
+I (19134) ponycamp: METER c0 draw props        4.24 ms,   814 k instructions,   3496 lines from L2,   1583 from PSRAM,     4 of code
+I (19134) ponycamp: METER c0 draw ground       3.10 ms,   649 k instructions,   2966 lines from L2,   1030 from PSRAM,     3 of code
+I (19144) ponycamp: METER c0 draw cutouts      3.80 ms,   883 k instructions,   3240 lines from L2,    808 from PSRAM,     4 of code
+I (19144) ponycamp: METER c0 draw tufts        1.70 ms,   425 k instructions,   1636 lines from L2,    341 from PSRAM,     2 of code
+I (19144) ponycamp: METER c0 draw water        0.08 ms,    21 k instructions,     67 lines from L2,      1 from PSRAM,     0 of code
+I (19144) ponycamp: METER c0 draw sky          2.38 ms,   490 k instructions,   2027 lines from L2,    660 from PSRAM,     2 of code
+I (19144) ponycamp: METER c0 draw actors       3.50 ms,   857 k instructions,   1802 lines from L2,    578 from PSRAM,     4 of code
+I (19144) ponycamp: METER c0 after             0.27 ms,    78 k instructions,    289 lines from L2,      0 from PSRAM,     0 of code
+I (19144) ponycamp: METER c0 sparks            1.25 ms,   343 k instructions,    538 lines from L2,      0 from PSRAM,     1 of code
+I (19144) ponycamp: METER c0 copy              0.63 ms,    66 k instructions,   1698 lines from L2,    614 from PSRAM,     0 of code
+I (19144) ponycamp: METER c0 mirror            0.50 ms,   147 k instructions,    178 lines from L2,     28 from PSRAM,     4 of code
+I (19144) ponycamp: METER c1 flame             0.58 ms,   137 k instructions,     87 lines from L2,      0 from PSRAM,    10 of code
+I (19144) ponycamp: METER c1 bones             0.12 ms,    14 k instructions,    158 lines from L2,      7 from PSRAM,    10 of code
+I (19144) ponycamp: METER c1 shadows           0.93 ms,   148 k instructions,    643 lines from L2,    242 from PSRAM,    13 of code
+I (19144) ponycamp: METER c1 actor vertices    0.96 ms,   161 k instructions,    702 lines from L2,    224 from PSRAM,     4 of code
+I (19144) ponycamp: METER c1 actor triangles   1.23 ms,   231 k instructions,    793 lines from L2,    247 from PSRAM,    29 of code
+I (19144) ponycamp: METER c1 set vertices      1.34 ms,   159 k instructions,   1067 lines from L2,    402 from PSRAM,     7 of code
+I (19144) ponycamp: METER c1 set triangles     2.11 ms,   432 k instructions,   1076 lines from L2,    415 from PSRAM,    20 of code
+I (19144) ponycamp: METER c1 tufts             0.38 ms,    49 k instructions,    342 lines from L2,    164 from PSRAM,     6 of code
+I (19144) ponycamp: METER c1 bins              0.26 ms,    69 k instructions,    109 lines from L2,     33 from PSRAM,     2 of code
+I (19144) ponycamp: METER c1 clear             0.32 ms,    73 k instructions,   1381 lines from L2,      0 from PSRAM,     0 of code
+I (19144) ponycamp: METER c1 shade             0.55 ms,   111 k instructions,    812 lines from L2,     69 from PSRAM,     1 of code
+I (19144) ponycamp: METER c1 draw props        4.19 ms,   813 k instructions,   3324 lines from L2,   1574 from PSRAM,    12 of code
+I (19144) ponycamp: METER c1 draw ground       3.34 ms,   696 k instructions,   3246 lines from L2,   1122 from PSRAM,     9 of code
+I (19144) ponycamp: METER c1 draw cutouts      3.77 ms,   878 k instructions,   3230 lines from L2,    846 from PSRAM,     7 of code
+I (19144) ponycamp: METER c1 draw tufts        1.70 ms,   422 k instructions,   1567 lines from L2,    342 from PSRAM,     3 of code
+I (19144) ponycamp: METER c1 draw water        0.08 ms,    21 k instructions,     89 lines from L2,      1 from PSRAM,     0 of code
+I (19144) ponycamp: METER c1 draw sky          2.52 ms,   511 k instructions,   2195 lines from L2,    799 from PSRAM,     7 of code
+I (19154) ponycamp: METER c1 draw actors       3.13 ms,   768 k instructions,   1585 lines from L2,    530 from PSRAM,     7 of code
+I (19154) ponycamp: METER c1 after             0.28 ms,    82 k instructions,    319 lines from L2,      0 from PSRAM,     0 of code
+I (19154) ponycamp: METER c1 sparks            1.25 ms,   346 k instructions,    494 lines from L2,      0 from PSRAM,     2 of code
+I (19154) ponycamp: METER c1 copy              0.65 ms,    68 k instructions,   1609 lines from L2,    648 from PSRAM,     1 of code
+I (19154) ponycamp: METER c1 mirror            0.37 ms,   116 k instructions,    113 lines from L2,     17 from PSRAM,     0 of code
+I (24454) ponycamp: PROBE large          render 37.99 ms (worst 51.02): sky 0.00, scene 1.20 (left 35.16, right 35.24); 110868 pixels, 3017 triangles a frame
+I (24454) ponycamp: PROBE   core 0: vertices 3.50 ms, triangles 3.95, bins 0.26 | sky 1.08, raster 22.95, particles 1.91, copy 1.43 | 5253 vertices, 1096 triangles set up
+I (24454) ponycamp: PROBE   core 1: vertices 3.43 ms, triangles 3.91, bins 0.27 | sky 1.06, raster 22.73, particles 2.27, copy 1.28 | 5006 vertices, 1068 triangles set up
+I (24454) ponycamp: PROBE ms from   2 s:   33  34  34  36  35  37  37  34  34  35  35  36  35  22  22
+I (24454) ponycamp: PROBE ms from  22 s:   22  38  38  39  22  22  29  29  30  31  32  34  35  37  38
+I (24454) ponycamp: PROBE ms from  42 s:   36  37  37  42  40  51  46  45  40  41  41  35  36  35  37
+I (24454) ponycamp: PROBE ms from  62 s:   41  42  38  41  30  30  44  43  41  29  30  30  46  46  31
+I (24454) ponycamp: PROBE ms from  82 s:   27  36  35  34  41  40  32  34  36  33  31  34  33  33  29
+I (24454) ponycamp: PROBE ms from 102 s:   30  31  38  39  30  30  30  41  40  40  34  35  40  40  39
+I (24454) ponycamp: PROBE ms from 122 s:   46  45  45  41  42  42  46  45  48  38  42  50  46  47  30
+I (24454) ponycamp: PROBE ms from 142 s:   47  46  45  42  42  43  44  44  43  44  45  47  44  44  45
+I (24454) ponycamp: METER c0 scene             0.31 ms,     1 k instructions,     78 lines from L2,     37 from PSRAM,    54 of code
+I (24454) ponycamp: METER c0 lights            0.50 ms,    47 k instructions,     94 lines from L2,      0 from PSRAM,    61 of code
+I (24454) ponycamp: METER c0 crew              0.85 ms,    56 k instructions,    233 lines from L2,    117 from PSRAM,   130 of code
+I (24454) ponycamp: METER c0 sort              0.27 ms,    29 k instructions,    189 lines from L2,      1 from PSRAM,    40 of code
+I (24454) ponycamp: METER c0 bones             0.13 ms,    15 k instructions,    178 lines from L2,      8 from PSRAM,    13 of code
+I (24454) ponycamp: METER c0 shadows           0.97 ms,   156 k instructions,    718 lines from L2,    262 from PSRAM,    15 of code
+I (24454) ponycamp: METER c0 actor vertices    0.98 ms,   163 k instructions,    702 lines from L2,    231 from PSRAM,     3 of code
+I (24454) ponycamp: METER c0 actor triangles   1.32 ms,   246 k instructions,    946 lines from L2,    274 from PSRAM,    30 of code
+I (24454) ponycamp: METER c0 set vertices      1.42 ms,   168 k instructions,   1166 lines from L2,    436 from PSRAM,     7 of code
+I (24454) ponycamp: METER c0 set triangles     2.18 ms,   445 k instructions,   1109 lines from L2,    435 from PSRAM,    22 of code
+I (24454) ponycamp: METER c0 tufts             0.45 ms,    63 k instructions,    389 lines from L2,    187 from PSRAM,     6 of code
+I (24454) ponycamp: METER c0 bins              0.26 ms,    71 k instructions,    116 lines from L2,     36 from PSRAM,     2 of code
+I (24454) ponycamp: METER c0 clear             0.40 ms,    93 k instructions,   1538 lines from L2,      0 from PSRAM,     5 of code
+I (24454) ponycamp: METER c0 shade             0.68 ms,   134 k instructions,   1326 lines from L2,    136 from PSRAM,     0 of code
+I (24454) ponycamp: METER c0 draw props        4.99 ms,   968 k instructions,   4104 lines from L2,   1868 from PSRAM,     4 of code
+I (24454) ponycamp: METER c0 draw ground       3.88 ms,   822 k instructions,   3715 lines from L2,   1304 from PSRAM,     4 of code
+I (24464) ponycamp: METER c0 draw cutouts      4.75 ms,  1096 k instructions,   4060 lines from L2,   1164 from PSRAM,     4 of code
+I (24464) ponycamp: METER c0 draw tufts        2.05 ms,   509 k instructions,   1954 lines from L2,    409 from PSRAM,     2 of code
+I (24464) ponycamp: METER c0 draw water        0.09 ms,    25 k instructions,     77 lines from L2,      1 from PSRAM,     0 of code
+I (24464) ponycamp: METER c0 draw sky          2.77 ms,   600 k instructions,   2318 lines from L2,    625 from PSRAM,     3 of code
+I (24464) ponycamp: METER c0 draw actors       4.42 ms,  1095 k instructions,   2241 lines from L2,    694 from PSRAM,     7 of code
+I (24464) ponycamp: METER c0 after             0.34 ms,    98 k instructions,    361 lines from L2,      0 from PSRAM,     0 of code
+I (24464) ponycamp: METER c0 sparks            1.58 ms,   446 k instructions,    676 lines from L2,      0 from PSRAM,     0 of code
+I (24464) ponycamp: METER c0 copy              0.83 ms,    84 k instructions,   2206 lines from L2,    823 from PSRAM,     0 of code
+I (24464) ponycamp: METER c0 mirror            0.60 ms,   177 k instructions,    219 lines from L2,     38 from PSRAM,     5 of code
+I (24464) ponycamp: METER c1 flame             0.57 ms,   135 k instructions,     86 lines from L2,      0 from PSRAM,    10 of code
+I (24464) ponycamp: METER c1 bones             0.12 ms,    14 k instructions,    160 lines from L2,      8 from PSRAM,    10 of code
+I (24464) ponycamp: METER c1 shadows           0.92 ms,   148 k instructions,    648 lines from L2,    242 from PSRAM,    14 of code
+I (24464) ponycamp: METER c1 actor vertices    1.03 ms,   173 k instructions,    764 lines from L2,    239 from PSRAM,     5 of code
+I (24464) ponycamp: METER c1 actor triangles   1.33 ms,   251 k instructions,    875 lines from L2,    266 from PSRAM,    31 of code
+I (24464) ponycamp: METER c1 set vertices      1.35 ms,   160 k instructions,   1081 lines from L2,    404 from PSRAM,     8 of code
+I (24464) ponycamp: METER c1 set triangles     2.14 ms,   438 k instructions,   1106 lines from L2,    426 from PSRAM,    22 of code
+I (24464) ponycamp: METER c1 tufts             0.43 ms,    60 k instructions,    366 lines from L2,    175 from PSRAM,     6 of code
+I (24464) ponycamp: METER c1 bins              0.27 ms,    72 k instructions,    114 lines from L2,     35 from PSRAM,     1 of code
+I (24464) ponycamp: METER c1 clear             0.40 ms,    93 k instructions,   1680 lines from L2,      0 from PSRAM,     0 of code
+I (24464) ponycamp: METER c1 shade             0.66 ms,   134 k instructions,   1172 lines from L2,     78 from PSRAM,     2 of code
+I (24464) ponycamp: METER c1 draw props        4.97 ms,   968 k instructions,   4094 lines from L2,   1833 from PSRAM,    12 of code
+I (24464) ponycamp: METER c1 draw ground       3.98 ms,   837 k instructions,   3933 lines from L2,   1337 from PSRAM,    10 of code
+I (24464) ponycamp: METER c1 draw cutouts      4.62 ms,  1068 k instructions,   3855 lines from L2,   1148 from PSRAM,     9 of code
+I (24464) ponycamp: METER c1 draw tufts        2.06 ms,   510 k instructions,   1907 lines from L2,    416 from PSRAM,     5 of code
+I (24464) ponycamp: METER c1 draw water        0.10 ms,    27 k instructions,    100 lines from L2,      1 from PSRAM,     0 of code
+I (24464) ponycamp: METER c1 draw sky          2.86 ms,   618 k instructions,   2402 lines from L2,    711 from PSRAM,     5 of code
+I (24474) ponycamp: METER c1 draw actors       4.14 ms,  1031 k instructions,   2020 lines from L2,    635 from PSRAM,    11 of code
+I (24474) ponycamp: METER c1 after             0.35 ms,    99 k instructions,    381 lines from L2,      0 from PSRAM,     1 of code
+I (24474) ponycamp: METER c1 sparks            1.92 ms,   541 k instructions,    731 lines from L2,      0 from PSRAM,     4 of code
+I (24474) ponycamp: METER c1 copy              0.82 ms,    86 k instructions,   2060 lines from L2,    819 from PSRAM,     1 of code
+I (24474) ponycamp: METER c1 mirror            0.46 ms,   143 k instructions,    156 lines from L2,     27 from PSRAM,     0 of code
+I (28754) ponycamp: PROBE small          render 29.68 ms (worst 39.91): sky 0.00, scene 1.20 (left 27.16, right 27.11); 70589 pixels, 2625 triangles a frame
+I (28754) ponycamp: PROBE   core 0: vertices 3.39 ms, triangles 3.69, bins 0.24 | sky 0.80, raster 16.41, particles 1.47, copy 0.93 | 5115 vertices, 1017 triangles set up
+I (28754) ponycamp: PROBE   core 1: vertices 3.34 ms, triangles 3.65, bins 0.24 | sky 0.78, raster 16.54, particles 1.34, copy 0.82 | 4858 vertices, 999 triangles set up
+I (28754) ponycamp: PROBE ms from   2 s:   26  27  27  28  28  29  29  28  26  27  27  27  28  17  17
+I (28754) ponycamp: PROBE ms from  22 s:   17  30  30  31  16  16  22  22  22  25  26  28  28  29  30
+I (28754) ponycamp: PROBE ms from  42 s:   28  30  29  32  32  38  34  34  30  30  31  28  28  27  29
+I (28754) ponycamp: PROBE ms from  62 s:   32  33  27  30  23  24  34  33  32  24  23  23  35  35  24
+I (28754) ponycamp: PROBE ms from  82 s:   22  28  27  27  32  32  23  26  29  26  25  27  26  27  22
+I (28754) ponycamp: PROBE ms from 102 s:   24  24  31  31  24  23  23  33  32  31  27  28  32  32  31
+I (28754) ponycamp: PROBE ms from 122 s:   36  36  35  33  33  33  35  35  34  30  31  39  37  36  24
+I (28754) ponycamp: PROBE ms from 142 s:   35  35  35  31  31  33  33  36  33  35  36  36  34  34  34
+I (28754) ponycamp: METER c0 scene             0.30 ms,     1 k instructions,     76 lines from L2,     37 from PSRAM,    53 of code
+I (28754) ponycamp: METER c0 lights            0.50 ms,    47 k instructions,     93 lines from L2,      0 from PSRAM,    61 of code
+I (28754) ponycamp: METER c0 crew              0.85 ms,    56 k instructions,    235 lines from L2,    117 from PSRAM,   131 of code
+I (28754) ponycamp: METER c0 sort              0.27 ms,    29 k instructions,    192 lines from L2,      1 from PSRAM,    40 of code
+I (28754) ponycamp: METER c0 bones             0.13 ms,    15 k instructions,    172 lines from L2,      8 from PSRAM,    12 of code
+I (28754) ponycamp: METER c0 shadows           0.96 ms,   153 k instructions,    700 lines from L2,    259 from PSRAM,    14 of code
+I (28754) ponycamp: METER c0 actor vertices    0.90 ms,   150 k instructions,    624 lines from L2,    212 from PSRAM,     4 of code
+I (28754) ponycamp: METER c0 actor triangles   1.15 ms,   212 k instructions,    789 lines from L2,    234 from PSRAM,    31 of code
+I (28754) ponycamp: METER c0 set vertices      1.41 ms,   167 k instructions,   1166 lines from L2,    435 from PSRAM,     5 of code
+I (28754) ponycamp: METER c0 set triangles     2.15 ms,   442 k instructions,   1113 lines from L2,    432 from PSRAM,    20 of code
+I (28754) ponycamp: METER c0 tufts             0.39 ms,    49 k instructions,    365 lines from L2,    176 from PSRAM,     6 of code
+I (28754) ponycamp: METER c0 bins              0.24 ms,    65 k instructions,    106 lines from L2,     32 from PSRAM,     2 of code
+I (28754) ponycamp: METER c0 clear             0.27 ms,    59 k instructions,   1056 lines from L2,      0 from PSRAM,     5 of code
+I (28754) ponycamp: METER c0 shade             0.53 ms,   103 k instructions,    850 lines from L2,    104 from PSRAM,     0 of code
+I (28754) ponycamp: METER c0 draw props        3.86 ms,   724 k instructions,   3236 lines from L2,   1513 from PSRAM,     4 of code
+I (28754) ponycamp: METER c0 draw ground       2.76 ms,   555 k instructions,   2700 lines from L2,    989 from PSRAM,     5 of code
+I (28764) ponycamp: METER c0 draw cutouts      3.25 ms,   717 k instructions,   3001 lines from L2,    799 from PSRAM,     6 of code
+I (28764) ponycamp: METER c0 draw tufts        1.34 ms,   326 k instructions,   1277 lines from L2,    283 from PSRAM,     1 of code
+I (28764) ponycamp: METER c0 draw water        0.07 ms,    18 k instructions,     63 lines from L2,      1 from PSRAM,     0 of code
+I (28764) ponycamp: METER c0 draw sky          2.11 ms,   406 k instructions,   1869 lines from L2,    701 from PSRAM,     1 of code
+I (28764) ponycamp: METER c0 draw actors       3.02 ms,   719 k instructions,   1619 lines from L2,    541 from PSRAM,     4 of code
+I (28764) ponycamp: METER c0 after             0.23 ms,    66 k instructions,    252 lines from L2,      0 from PSRAM,     0 of code
+I (28764) ponycamp: METER c0 sparks            1.24 ms,   342 k instructions,    516 lines from L2,      0 from PSRAM,     1 of code
+I (28764) ponycamp: METER c0 copy              0.52 ms,    53 k instructions,   1351 lines from L2,    502 from PSRAM,     0 of code
+I (28764) ponycamp: METER c0 mirror            0.41 ms,   120 k instructions,    143 lines from L2,     20 from PSRAM,     4 of code
+I (28764) ponycamp: METER c1 flame             0.57 ms,   135 k instructions,     85 lines from L2,      0 from PSRAM,    10 of code
+I (28764) ponycamp: METER c1 bones             0.13 ms,    14 k instructions,    158 lines from L2,      7 from PSRAM,    11 of code
+I (28764) ponycamp: METER c1 shadows           0.94 ms,   149 k instructions,    650 lines from L2,    243 from PSRAM,    14 of code
+I (28764) ponycamp: METER c1 actor vertices    0.92 ms,   155 k instructions,    669 lines from L2,    213 from PSRAM,     5 of code
+I (28764) ponycamp: METER c1 actor triangles   1.17 ms,   218 k instructions,    744 lines from L2,    234 from PSRAM,    28 of code
+I (28764) ponycamp: METER c1 set vertices      1.36 ms,   161 k instructions,   1074 lines from L2,    405 from PSRAM,     8 of code
+I (28764) ponycamp: METER c1 set triangles     2.11 ms,   432 k instructions,   1073 lines from L2,    416 from PSRAM,    21 of code
+I (28764) ponycamp: METER c1 tufts             0.37 ms,    45 k instructions,    351 lines from L2,    168 from PSRAM,     5 of code
+I (28764) ponycamp: METER c1 bins              0.24 ms,    66 k instructions,    103 lines from L2,     31 from PSRAM,     1 of code
+I (28764) ponycamp: METER c1 clear             0.27 ms,    60 k instructions,   1169 lines from L2,      0 from PSRAM,     0 of code
+I (28764) ponycamp: METER c1 shade             0.51 ms,   101 k instructions,    726 lines from L2,     69 from PSRAM,     2 of code
+I (28764) ponycamp: METER c1 draw props        3.79 ms,   715 k instructions,   2988 lines from L2,   1454 from PSRAM,    10 of code
+I (28764) ponycamp: METER c1 draw ground       2.89 ms,   582 k instructions,   2864 lines from L2,   1043 from PSRAM,     6 of code
+I (28764) ponycamp: METER c1 draw cutouts      3.26 ms,   716 k instructions,   2983 lines from L2,    828 from PSRAM,     9 of code
+I (28764) ponycamp: METER c1 draw tufts        1.28 ms,   309 k instructions,   1168 lines from L2,    257 from PSRAM,     4 of code
+I (28764) ponycamp: METER c1 draw water        0.06 ms,    16 k instructions,     70 lines from L2,      1 from PSRAM,     0 of code
+I (28764) ponycamp: METER c1 draw sky          2.21 ms,   421 k instructions,   2004 lines from L2,    822 from PSRAM,     5 of code
+I (28774) ponycamp: METER c1 draw actors       3.05 ms,   731 k instructions,   1560 lines from L2,    530 from PSRAM,     6 of code
+I (28774) ponycamp: METER c1 after             0.24 ms,    69 k instructions,    273 lines from L2,      0 from PSRAM,     1 of code
+I (28774) ponycamp: METER c1 sparks            1.10 ms,   299 k instructions,    453 lines from L2,      0 from PSRAM,     1 of code
+I (28774) ponycamp: METER c1 copy              0.52 ms,    55 k instructions,   1273 lines from L2,    511 from PSRAM,     1 of code
+I (28774) ponycamp: METER c1 mirror            0.29 ms,    93 k instructions,     75 lines from L2,     11 from PSRAM,     0 of code
+I (28814) ponycamp: AUTORUN done
+I (28814) ponycamp: Leaving
+I (28834) ponycamp: To the launcher
