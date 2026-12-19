@@ -468,12 +468,14 @@ static void probe(uint16_t* pic, unsigned start_s) {
         uint64_t total = 0, scene = 0, sky = 0, b0 = 0, b1 = 0, pixels = 0, tris = 0, rs[2][9] = {{0}};
         uint32_t worst = 0;
         const int n    = 120;
+        uint8_t   times[120];
         for (int i = 0; i < n; i++) {
             const int64_t t0 = esp_timer_get_time();
             // the story: moments from all of it, up to the morning (not loaded here)
             draw(pic, story ? 2000u + (uint32_t)i * 1340 : start_s * 1000u + (uint32_t)i * 100);
             const uint32_t us = (uint32_t)(esp_timer_get_time() - t0);
             total += us;
+            times[i] = (uint8_t)(us > 255000 ? 255 : us / 1000);
             if (us > worst) worst = us;
             // shown, so the panel is not black during the probe (not timed)
             if ((i & 3) == 3) {
@@ -508,6 +510,12 @@ static void probe(uint16_t* pic, unsigned start_s) {
                      c, rs[c][0] / 1000.0f / n, rs[c][1] / 1000.0f / n, rs[c][2] / 1000.0f / n,
                      rs[c][3] / 1000.0f / n, rs[c][4] / 1000.0f / n, rs[c][5] / 1000.0f / n,
                      rs[c][6] / 1000.0f / n, (unsigned long long)(rs[c][7] / n), (unsigned long long)(rs[c][8] / n));
+        char line[16 * 4 + 1];
+        for (int i = 0; i < n; i += 15) {
+            char* s = line;
+            for (int j = i; j < i + 15; j++) s += sprintf(s, "%4d", times[j]);
+            ESP_LOGI(TAG, "PROBE ms from %3d s: %s", story ? 2 + i * 134 / 100 : (int)start_s + i / 10, line);
+        }
         if (story) probe_meter(n);
         tpk_sdlog_flush();
     }

@@ -63,7 +63,7 @@ static struct {
     } mood[3];
     float (*own_k)[6];          // MAX_CARD
     float ground[41][41];
-    int   now, lit;  // the mood; 1 + the mood the actors' texture is made for
+    int   now;  // the mood
 } C;
 static stage_actor_t* const* frame_actors;
 static ov_image_t* logo;
@@ -162,10 +162,21 @@ static int load_set(const uint8_t* b, size_t size) {
     return 0;
 }
 
+// The actors' colours in the light of a mood
+static void dress(int mood) {
+    static const float night[3][3] = {{0.91f, 0.95f, 1.21f}, {0.67f, 0.82f, 1.16f}, {1.14f, 0.87f, 0.74f}};
+    static const float fire[3]     = {1.35f, 0.79f, 0.32f};
+    if (crew_ready()) stage_actor_texture(mood, crew_texture(), night[mood], fire);
+}
+
 int camp_load(int what, uint8_t* b, size_t size) {
     if (what == CAMP_SET) return load_set(b, size);
     if (!C.ready && what != CAMP_LOGO) return fail("the set comes first");
-    if (what == CAMP_CREW) return crew_load(b, size) == 0 ? 0 : fail(crew_error());
+    if (what == CAMP_CREW) {
+        if (crew_load(b, size) != 0) return fail(crew_error());
+        for (int m = 0; m < 3; m++) dress(m);  // the dawn's too: no time for it later
+        return 0;
+    }
     if (what == CAMP_LOGO) return (logo = overlay_image_load(b, (uint32_t)size)) != NULL ? 0 : fail("not an image");
     if (size < 12 || memcmp(b, "PCA2", 4) != 0) return fail("not a PCA2 file");
     if ((int)u32(b + 4) != C.ntex || (int)u32(b + 8) != C.ncard) return fail("made for another set.bin");
@@ -781,19 +792,13 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
 
     J.t = t, J.kick = kick, J.thud = thud, J.flick = flick, J.heat = heat, J.beat = beat;
     // What moves is lit here: the sky, the moon or the sun, the lamps, the
-    // fire. The colours are in its texture, for each mood anew.
-    static const float night[3][3] = {{0.91f, 0.95f, 1.21f}, {0.67f, 0.82f, 1.16f}, {1.14f, 0.87f, 0.74f}};
+    // fire. The colours are in its texture: dress().
     static const float ambient[3] = {0.31f, 0.21f, 0.50f}, sun[3] = {0.35f, 0.73f, 0.50f};
     static const float dir[3][3]  = {{0.28f, 0.43f, 0.85f}, {0.28f, 0.43f, 0.85f}, {0.83f, 0.31f, -0.46f}};
-    static const float fire[3]    = {1.35f, 0.79f, 0.32f};
-    if (C.lit != C.now + 1) {
-        C.lit = C.now + 1;
-        stage_actor_texture(crew_texture(), night[C.now], fire);
-    }
     const int     nactors = crew_actors(&frame_actors);
     stage_frame_t f       = {
               .cam = cam, .set = &set, .glow = N.fire > 0.08f ? &glow : NULL, .flame = all_flames, .parts = parts, .sparks = all_sparks, .actors = frame_actors, .nactors = nactors,
-              .light = {.ambient = ambient[C.now] * N.fade * (1 + zap), .fire_pos = {0, 0.75f, 0}, .fire = 1.30f * flick * N.fade, .fire_radius = 8.5f},
+              .light = {.mood = C.now, .ambient = ambient[C.now] * N.fade * (1 + zap), .fire_pos = {0, 0.75f, 0}, .fire = 1.30f * flick * N.fade, .fire_radius = 8.5f},
     };
     for (int k = 0; k < 3; k++) f.light.sun[k] = dir[C.now][k] * sun[C.now] * N.fade;
     setup_us = clock_us != NULL ? (uint32_t)(clock_us() - t0) : 0;

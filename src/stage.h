@@ -101,6 +101,7 @@ typedef struct {
 // The light on the actors. Colours are in the actors' texture
 // (stage_actor_texture), here is only how much: 1 is the texture as it is.
 typedef struct {
+    int   mood;  // which of stage_actor_texture's
     float ambient;
     float sun[3];  // towards it, as long as it is strong
     float fire_pos[3], fire, fire_radius;
@@ -127,8 +128,9 @@ typedef struct {
 // Takes the memory it needs; -1: there is not enough
 int  stage_init(void);
 // The actors' texture (RGB565, 512 x 256) in the colour of the night's light
-// and of the fire's: again when the mood changes
-void stage_actor_texture(const uint16_t* px, const float night[3], const float fire[3]);
+// and of the fire's, for one mood (stage_light_t); -1: no memory
+#define STAGE_MOODS 3
+int  stage_actor_texture(int mood, const uint16_t* px, const float night[3], const float fire[3]);
 void stage_draw(uint16_t* fb, const stage_frame_t* f);
 
 void stage_set_clock(uint64_t (*now_us)(void));

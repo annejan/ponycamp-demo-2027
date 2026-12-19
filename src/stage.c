@@ -85,6 +85,7 @@ INLINE float maxf(float a, float b) {
 #define TEX_W     512  // the actors'
 #define TEX_H     256
 #define TEX_LEVELS 3
+#define ACTOR_TEXELS (TEX_W * TEX_H * 21 / 16)  // of the three levels
 
 // ------------------------------------------------------------------- state
 
@@ -135,7 +136,8 @@ typedef struct {
     int32_t  su, sv;
     uint32_t d;             // three fields of 0 to 15
     uint8_t  ka, kb, dark;  // the set's lights now; `dark`: kb in the fire's shadow
-    uint8_t  dk;            // 0 to 255
+    uint8_t  dk;            // 0 to 63
+    uint32_t rb;            // `d` for an actor: red and blue with 6 bits below them
 } dots_t;
 
 typedef struct {
@@ -164,9 +166,9 @@ static struct {
     core_t   core[CORES];
     int      ready;
     tri_t*   tris;  // core 0 fills them from the front, core 1 from the back
-    uint32_t* actor_px;
+    uint32_t* actor_px[STAGE_MOODS];
     tex_t    tex[MAX_TEX];
-    dots_t   dots[4][4];
+    dots_t*  dots[4];  // TILE_W + 4 of each row of the pattern, from x & 3 on
     uint16_t* fb;
     const stage_frame_t* f;
     float    R[3][3];  // world to camera
@@ -231,8 +233,7 @@ static const uint8_t bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}
 int stage_init(void) {
     if (S.ready) return 0;
     S.tris     = big_alloc(sizeof(tri_t) * MAX_TRIS);
-    S.actor_px = big_alloc(TEX_W * TEX_H * 4 * 4 / 3 + 64);
-    if (S.tris == NULL || S.actor_px == NULL) return -1;
+    if (S.tris == NULL) return -1;
     // the tiles first: they need the internal RAM most
     for (int c = 0; c < CORES; c++) {
         core_t* k = &S.core[c];
@@ -241,6 +242,8 @@ int stage_init(void) {
         k->mask   = fast_alloc(TILE_W * TILE_H);
         if (!k->colour || !k->depth || !k->mask) return -1;
     }
+    for (int y = 0; y < 4; y++)
+        if ((S.dots[y] = fast_alloc(sizeof(dots_t) * (TILE_W + 4))) == NULL) return -1;
     for (int c = 0; c < CORES; c++) {
         core_t* k = &S.core[c];
         k->verts  = fast_alloc(sizeof(sv_t) * STAGE_VERTS);
@@ -250,14 +253,16 @@ int stage_init(void) {
         if (!k->verts || !k->refs || !k->range || !k->shades) return -1;
     }
     for (int y = 0; y < 4; y++)
-        for (int x = 0; x < 4; x++) {
-            dots_t*        q = &S.dots[y][x];
+        for (int n = 0; n < TILE_W + 4; n++) {
+            const int      x = n & 3;
+            dots_t*        q = &S.dots[y][n];
             const uint32_t b = bayer[y][x];
             // two more patterns, unlike the first, so that u, v and colour do not go together
             q->su = ((int32_t)bayer[x][y] * 2 - 15) * 2048;
             q->sv = ((int32_t)bayer[3 - y][(x + 2) & 3] * 2 - 15) * 2048;
             q->d  = b | b << 10 | b << 20;
-            q->dk = (uint8_t)(bayer[(y + 1) & 3][3 - x] * 16 + 8);
+            q->dk = (uint8_t)(bayer[(y + 1) & 3][3 - x] * 4 + 2);
+            q->rb = b << 2 | b << 22;
         }
     for (int i = 0; i < 256; i++) wave_table[i] = (int8_t)(127 * sinf(i * 6.2831853f / 256));
     S.ready = 1;
@@ -272,7 +277,9 @@ INLINE uint32_t pack555(int r, int g, int b) {
     return (uint32_t)b | (uint32_t)g << 10 | (uint32_t)r << 20;
 }
 
-void stage_actor_texture(const uint16_t* px, const float night[3], const float fire[3]) {
+int stage_actor_texture(int mood, const uint16_t* px, const float night[3], const float fire[3]) {
+    uint32_t* const to = S.actor_px[mood] != NULL ? S.actor_px[mood] : big_alloc(ACTOR_TEXELS * 4);
+    if (to == NULL) return -1;
     uint32_t lut[2][3][64];
     for (int w = 0; w < 2; w++)
         for (int c = 0; c < 3; c++)
@@ -281,10 +288,8 @@ void stage_actor_texture(const uint16_t* px, const float night[3], const float f
                 const float v = (i > n ? n : i) * (31.0f / n) * (w ? fire : night)[c] + 0.5f;
                 lut[w][c][i]  = v > 31 ? 31 : (uint32_t)v;
             }
-    uint32_t* o = S.actor_px;
-    tex_t*    t = &S.tex[ACTOR_TEX];
+    uint32_t* o = to;
     for (int l = 0; l < TEX_LEVELS; l++) {
-        t->px[l] = o;
         const int w = TEX_W >> l, h = TEX_H >> l, s = 1 << l, n = s * s;
         for (int y = 0; y < h; y++) {
             for (int x = 0; x < w; x++) {
@@ -298,7 +303,8 @@ void stage_actor_texture(const uint16_t* px, const float night[3], const float f
             }
         }
     }
-    t->h = TEX_H, t->shift = 9, t->first = 0, t->levels = TEX_LEVELS;
+    S.actor_px[mood] = to;
+    return 0;
 }
 
 static void take_texture(int i, const stage_tex_t* from) {
@@ -600,7 +606,7 @@ static void actor_item(core_t* k, const stage_actor_t* a) {
     }
     if (!seen) return;
     const float         px = S.f->cam.focal * HALF_W / maxf(z, 0.3f);  // pixels to a metre
-    const stage_mesh_t* m  = &a->mesh[px > 130 ? 0 : px > 58 ? 1 : 2];
+    const stage_mesh_t* m  = &a->mesh[px > 150 ? 0 : px > 70 ? 1 : 2];
     actor_vertices(bones, m, k->verts, L->ambient * 4096.0f + 64);
     meter_lap(M_VERTS);
     setup_actor(k, k->verts, m->tris, m->nt);
@@ -828,70 +834,85 @@ INLINE level_t level_of(const tex_t* t, int L) {
 }
 
 // n pixels from x on, u, v in 16.16 texels of the level; returns how many it drew
-INLINE int span(core_t* k, const int kind, int32_t* zp, uint16_t* cp, const uint8_t* mp, const dots_t* dots, int x, int n, int32_t z, int32_t dz, int32_t u0,
-                int32_t du, int32_t v0, int32_t dv, const level_t t, int32_t ln, int32_t dn, int32_t lf, int32_t df) {
-    int drawn = 0, i = 0;
+INLINE int span(const int kind, int32_t* zp, uint16_t* cp, const uint8_t* mp, const dots_t* q, int n, int32_t z, int32_t dz, int32_t u, int32_t du, int32_t v,
+                int32_t dv, const level_t t, int32_t ln, int32_t dn, int32_t lf, int32_t df) {
+    int32_t* const end = zp + n;
+    int32_t*       from = zp;
+    int            drawn = 0;
     for (;;) {
         // what is hidden goes by quickly
         if (kind == K_SKY) {
-            while (zp[i] != 0)
-                if (++i >= n) return drawn;
+            while (*zp != 0)
+                if (++zp == end) return drawn;
         } else {
-            while (z <= zp[i]) {
+            while (z <= *zp) {
                 z += dz;
-                if (++i >= n) return drawn;
+                if (++zp == end) return drawn;
             }
         }
-        int32_t u = u0 + du * i, v = v0 + dv * i, a1 = ln + dn * i, a2 = lf + df * i;
+        const int by = (int)(zp - from);
+        if (by) {
+            cp += by, u += du * by, v += dv * by;
+            if (kind == K_GROUND) mp += by;
+            if (kind != K_SMALL) q += by;
+            if (kind == K_ACTOR) ln += dn * by, lf += df * by;
+        }
+        int32_t* const start = zp;
         do {
-            const dots_t*  q  = &dots[(x + i) & 3];
-            const uint32_t tu = ((uint32_t)(u + q->su) >> 16) & t.um;
-            uint32_t       tv = (uint32_t)((v + q->sv) >> 16);
+            uint32_t tu, tv;
+            if (kind == K_SMALL) {
+                tu = ((uint32_t)u >> 16) & t.um, tv = (uint32_t)(v >> 16);
+            } else {
+                tu = ((uint32_t)(u + q->su) >> 16) & t.um, tv = (uint32_t)((v + q->sv) >> 16);
+            }
             u += du, v += dv;
             if (__builtin_expect(tv > t.vm, 0)) tv = (int32_t)tv < 0 ? 0 : t.vm;
             if (kind == K_SKY) {
                 const uint32_t a = ((const uint16_t*)t.px)[tv << t.sh | tu];
                 if (ln == 16) {
-                    cp[i] = (uint16_t)a;
+                    *cp++ = (uint16_t)a;
                 } else {
                     const uint32_t s = (((a | a << 16) & 0x07E0F81Fu) * (uint32_t)ln) >> 4 & 0x07E0F81Fu;
-                    cp[i]            = (uint16_t)(s | s >> 16);
+                    *cp++            = (uint16_t)(s | s >> 16);
                 }
-                drawn++;
+                q++;
                 continue;
             }
             const uint32_t a = t.px[tv << t.sh | tu];
             if (kind == K_ACTOR || kind == K_SMALL) {
                 // its light is fainter and has finer steps, 64 to 1: red
                 // and blue together, green apart
-                uint32_t n1 = (uint32_t)ln, n2 = (uint32_t)lf;
+                uint32_t n1 = (uint32_t)ln, n2 = (uint32_t)lf, d = 0x00800008u;
                 if (kind == K_ACTOR) {
-                    n1 = (uint32_t)(a1 + (q->dk >> 2)) >> 6, n2 = (uint32_t)(a2 + (q->dk >> 2)) >> 6;
-                    a1 += dn, a2 += df;
+                    n1 = (uint32_t)(ln + q->dk) >> 6, n2 = (uint32_t)(lf + q->dk) >> 6, d = q->rb;
+                    ln += dn, lf += df, q++;
                 }
-                const uint32_t g    = ((a >> 10) & 31) * n1 + ((a >> 15) & 31) * n2 + ((q->d & 15) << 1);
-                uint32_t       rb   = (a & 0x01F0001Fu) * n1 + ((a >> 5) & 0x01F0001Fu) * n2 + ((q->d & 0x00F0000Fu) << 2);
+                const uint32_t g    = ((a >> 10) & 31) * n1 + ((a >> 15) & 31) * n2 + (d & 63);
+                uint32_t       rb   = (a & 0x01F0001Fu) * n1 + ((a >> 5) & 0x01F0001Fu) * n2 + d;
                 const uint32_t over = rb & 0x80000800u;
                 if (__builtin_expect(over != 0, 0)) rb |= over - (over >> 5);
-                cp[i] = (uint16_t)(((rb >> 15) & 0xF800) | (g > 2047 ? 2047 : g) >> 5 << 5 | ((rb >> 6) & 31));
+                *cp++ = (uint16_t)(((rb >> 15) & 0xF800) | (g > 2047 ? 2047 : g) >> 5 << 5 | ((rb >> 6) & 31));
             } else {
                 if ((kind == K_CUTOUT || kind == K_TUFT) && a == 0) {  // a hole
-                    z += dz;
+                    z += dz, cp++, q++, drawn--;
                     continue;
                 }
                 uint32_t s = q->d;
                 if (kind == K_TUFT) {
                     s += (a & FIELDS) * (uint32_t)ln + ((a >> 5) & FIELDS) * (uint32_t)lf;
                 } else {
-                    s += (a & FIELDS) * q->ka + ((a >> 5) & FIELDS) * (kind == K_GROUND && mp[i] ? q->dark : q->kb);
+                    s += (a & FIELDS) * q->ka + ((a >> 5) & FIELDS) * (kind == K_GROUND && *mp ? q->dark : q->kb);
                 }
-                cp[i] = to565(s);
+                *cp++ = to565(s);
+                q++;
             }
-            zp[i] = z;
+            if (kind == K_GROUND) mp++;
+            *zp = z;
             z += dz;
-            drawn++;
-        } while (++i < n && (kind == K_SKY ? zp[i] == 0 : z > zp[i]));
-        if (i >= n) return drawn;
+        } while (++zp < end && (kind == K_SKY ? *zp == 0 : z > *zp));
+        drawn += (int)(zp - start);
+        if (zp >= end) return drawn;
+        from = zp;
     }
 }
 
@@ -919,7 +940,7 @@ INLINE void fill(core_t* k, const tri_t* t, int tx0, int ty0, const int kind, co
                 for (int i = 0; i < xe - xs; i++, zz += dz)
                     if (zz > zt[at + i]) zt[at + i] = zz, ct[at + i] = WATER_KEY, drawn++;
             } else {
-                drawn += span(k, kind, zt + at, ct + at, mt + at, S.dots[y & 3], xs, xe - xs, z, dz, u0 + ux * dx + uy * dy, ux, v0 + vx * dx + vy * dy, vx, lev,
+                drawn += span(kind, zt + at, ct + at, mt + at, S.dots[y & 3] + (xs & 3), xe - xs, z, dz, u0 + ux * dx + uy * dy, ux, v0 + vx * dx + vy * dy, vx, lev,
                               n0 + dn * dx + ny * dy, dn, f0 + df * dx + fy * dy, df);
             }
         })
@@ -947,7 +968,7 @@ INLINE void fill(core_t* k, const tri_t* t, int tx0, int ty0, const int kind, co
                 w                 = 65536.0f / iw;
                 const int32_t u1 = (int32_t)(uu * w), v1 = (int32_t)(vv * w);
                 const int32_t du = run == 16 ? (u1 - u) >> 4 : (u1 - u) / run, dv = run == 16 ? (v1 - v) >> 4 : (v1 - v) / run;
-                drawn += span(k, kind, zt + at, ct + at, mt + at, S.dots[y & 3], x, run, z, dz, u >> L, du >> L, v >> L, dv >> L, lev, n0, 0, f0, 0);
+                drawn += span(kind, zt + at, ct + at, mt + at, S.dots[y & 3] + (x & 3), run, z, dz, u >> L, du >> L, v >> L, dv >> L, lev, n0, 0, f0, 0);
                 u = u1, v = v1, x += run, z += dz * run;
             }
         })
@@ -1038,7 +1059,6 @@ static HOT void draw_tiles(core_t* k) {
         const int      tx = tile % TILES_X, ty = tile / TILES_X, tx0 = tx * TILE_W, ty0 = ty * TILE_H;
         const int      tw = DEMO_W - tx0 < TILE_W ? DEMO_W - tx0 : TILE_W, th = DEMO_H - ty0 < TILE_H ? DEMO_H - ty0 : TILE_H;
         memset(k->depth, 0, TILE_W * TILE_H * 4);
-        memset(k->colour, 0, TILE_W * TILE_H * 2);
         memset(k->mask, 0, TILE_W * TILE_H);
         meter_lap(M_CLEAR);
         for (int c = 0; c < CORES; c++) {
@@ -1185,9 +1205,9 @@ static float sort_key[MAX_ITEMS];
 
 static void lights(float ka, float kb, float dark) {  // in the dots: steps finer than 1/16
     for (int y = 0; y < 4; y++)
-        for (int x = 0; x < 4; x++) {
+        for (int x = 0; x < TILE_W + 4; x++) {
             dots_t*     q = &S.dots[y][x];
-            const float d = q->dk / 256.0f;
+            const float d = q->dk / 64.0f;
             const int   b = (int)minf(kb * 16 + d, 22), s = (int)minf(kb * 16 * (1 - dark) + d, 22);
             q->kb = (uint8_t)b, q->dark = (uint8_t)s;
             q->ka = (uint8_t)minf(ka * 16 + d, 30 - b);
@@ -1210,6 +1230,12 @@ void stage_draw(uint16_t* fb, const stage_frame_t* f) {
     lights(f->set->ka[0], f->set->kb[0], f->set->shadow);
 
     for (int i = 0; i < f->set->ntex && i < ACTOR_TEX; i++) take_texture(i, &f->set->tex[i]);
+    const uint32_t* dress = S.actor_px[f->light.mood];
+    if (dress == NULL) dress = S.actor_px[0];
+    if (dress == NULL) return;
+    tex_t* at = &S.tex[ACTOR_TEX];
+    at->px[0] = dress, at->px[1] = dress + TEX_W * TEX_H, at->px[2] = dress + TEX_W * TEX_H * 5 / 4;
+    at->h = TEX_H, at->shift = 9, at->first = 0, at->levels = TEX_LEVELS;
 
     int   n = 0;
     float z;
