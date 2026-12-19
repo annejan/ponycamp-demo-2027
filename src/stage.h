@@ -39,7 +39,7 @@ typedef struct {
 // A picture that stands on the ground and turns to the camera: grass, reeds
 typedef struct {
     float pos[3];
-    float w, h, lean;  // metres; lean: how far the top is blown aside
+    float w, h, spare;  // metres
     float u0, v0, u1, v1;
     float k[6];  // RGB for the night's half, RGB for the fire's
 } stage_card_t;
@@ -56,7 +56,7 @@ typedef struct {
     float                 sky[3];
     // the fire's shadows: from this point on to the ground at y = 0; 0 none, 1 all
     float                 shadow_from[3], shadow;
-    float                 water_t;  // seconds, for the ripples
+    float                 t;  // seconds, for the ripples and the wind
     float                 pond[3];  // its middle: what is nearer than this is not mirrored
 } stage_set_t;
 
@@ -116,8 +116,9 @@ typedef struct {
     stage_cam_t              cam;
     const stage_set_t*      set;
     const stage_glow_t*     glow;  // or NULL
-    const render_particle_t* parts;
-    int                      nparts;
+    void (*flame)(void);             // draws glow->px, or NULL; called on either core when it is in sight
+    const render_particle_t* parts;  // filled by sparks(), which returns how many; on either core
+    int (*sparks)(void);
     stage_actor_t* const*    actors;
     int                      nactors;
     stage_light_t            light;

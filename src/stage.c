@@ -73,6 +73,8 @@ INLINE float maxf(float a, float b) {
 #define MAX_SHADE 2600   // triangles of shadow, of each core
 #define MAX_ITEMS 160
 #define CARDS_ITEM 24
+#define FLAME_ITEM -1
+#define SPARKS_ITEM -2
 #define MAX_TEX   8  // the last: the actors'
 #define ACTOR_TEX (MAX_TEX - 1)
 #define NEAR_Z    0.25f
@@ -94,15 +96,23 @@ typedef struct {
     float   u, v;    // texels
 } sv_t;
 
-enum { K_BAKED, K_GROUND, K_CUTOUT, K_TUFT, K_WATER, K_SKY, K_ACTOR };
+enum { K_BAKED, K_GROUND, K_CUTOUT, K_TUFT, K_WATER, K_SKY, K_ACTOR, K_SMALL };  // K_SMALL: of an actor, with one light
 #define F_RIGHT 1  // the middle corner is to the right of the long edge
-#define F_PERSP 2  // uw and vw are planes of u/z and v/z, else of u and v
+#define F_PERSP 2  // planes of u/z and v/z
 
 typedef struct {
     int16_t x[3], y[3];  // from top to bottom
     uint8_t kind, tex, level, flags;
-    float   iw, iwx, iwy;          // planes: at the middle of pixel 0, 0; to the right; down
-    float   u, ux, uy, v, vx, vy;
+    // planes, at the middle of the pixel with corner 0 in it; to the right; down
+    int32_t z, zx, zy;  // 1/z in DEPTH
+    union {
+        struct {
+            int32_t u, ux, uy, v, vx, vy;  // 16.16, texels of its level
+        } i;
+        struct {
+            float u, ux, uy, v, vx, vy;  // F_PERSP: u/z, v/z in texels of level 0
+        } f;
+    };
     union {
         int16_t l[6];  // K_ACTOR: the night at corner 0, to the right, down; the fire
         struct {
@@ -164,7 +174,7 @@ static struct {
     float    kx, ky;   // a point is in sight when |x| < kx * z
     float    nx, ny;   // a sphere of radius r: kx * z + nx * r
     float    most_night, most_fire;  // of an actor: together 30 sixteenths, so that no field overflows
-    int      item[MAX_ITEMS], nitems;
+    int      item[MAX_ITEMS + 2], nitems;
     volatile int next_item, next_tile;
     uint8_t  top[TILES][TILE_W];  // the first row of water in each column of a tile; 255: none
     uint8_t  near[DEMO_H / 2][(DEMO_W / 2 + 7) / 8];  // what stands before the pond
@@ -215,6 +225,7 @@ uint32_t stage_triangles(void) {
     return S.core[0].triangles + S.core[1].triangles;
 }
 
+static int8_t        wave_table[256];
 static const uint8_t bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
 
 int stage_init(void) {
@@ -248,6 +259,7 @@ int stage_init(void) {
             q->d  = b | b << 10 | b << 20;
             q->dk = (uint8_t)(bayer[(y + 1) & 3][3 - x] * 16 + 8);
         }
+    for (int i = 0; i < 256; i++) wave_table[i] = (int8_t)(127 * sinf(i * 6.2831853f / 256));
     S.ready = 1;
     return 0;
 }
@@ -328,6 +340,8 @@ typedef struct {
     float    rho;
 } how_t;
 
+#define DEPTH 268435456.0f  // 1/z = 1; the near plane is at 4
+
 INLINE void setup(core_t* k, const sv_t* a, const sv_t* b, const sv_t* c, const how_t* h, const int actor) {
     int64_t area = (int64_t)(b->sx - a->sx) * (c->sy - a->sy) - (int64_t)(c->sx - a->sx) * (b->sy - a->sy);
     if (area == 0 || (area > 0 && h->cull)) return;
@@ -354,21 +368,20 @@ INLINE void setup(core_t* k, const sv_t* a, const sv_t* b, const sv_t* c, const 
     const float x2 = c->sx * (1 / 16.0f) - x0, y2 = c->sy * (1 / 16.0f) - y0;
     const float inv = 1.0f / (x1 * y2 - x2 * y1);
     const float gx1 = y2 * inv, gx2 = -y1 * inv, gy1 = -x2 * inv, gy2 = x1 * inv;
-    const float ox = 0.5f - x0, oy = 0.5f - y0;
-#define PLANE(to, A, B, C)                                        \
-    {                                                             \
-        const float d1 = (B) - (A), d2 = (C) - (A);               \
-        o->to##x = d1 * gx1 + d2 * gx2;                           \
-        o->to##y = d1 * gy1 + d2 * gy2;                           \
-        o->to    = (A) + o->to##x * ox + o->to##y * oy;           \
+    const float ox = (float)(a->sx >> 4) + 0.5f - x0, oy = (float)(a->sy >> 4) + 0.5f - y0;
+#define PLANE(T, to, A, B, C, K)                             \
+    {                                                        \
+        const float at = (A) * (K), d1 = (B) * (K) - at, d2 = (C) * (K) - at; \
+        const float gx = d1 * gx1 + d2 * gx2, gy = d1 * gy1 + d2 * gy2;       \
+        to##x = (T)gx, to##y = (T)gy;                        \
+        to    = (T)(at + gx * ox + gy * oy);                 \
     }
-    PLANE(iw, a->iw, b->iw, c->iw)
-    PLANE(u, a->u, b->u, c->u)
-    PLANE(v, a->v, b->v, c->v)
+    PLANE(int32_t, o->z, a->iw, b->iw, c->iw, DEPTH)
 
     // The level whose texels are about as large as a pixel
-    const tex_t* tex  = &S.tex[h->tex];
-    const float  most = maxf(maxf(fabsf(o->ux), fabsf(o->uy)), maxf(fabsf(o->vx), fabsf(o->vy)));
+    const tex_t* tex = &S.tex[h->tex];
+    const float  bu = b->u - a->u, cu = c->u - a->u, bv = b->v - a->v, cv = c->v - a->v;
+    const float  most = maxf(maxf(fabsf(bu * gx1 + cu * gx2), fabsf(bu * gy1 + cu * gy2)), maxf(fabsf(bv * gx1 + cv * gx2), fabsf(bv * gy1 + cv * gy2)));
     union {
         float    f;
         uint32_t i;
@@ -376,31 +389,35 @@ INLINE void setup(core_t* k, const sv_t* a, const sv_t* b, const sv_t* c, const 
     int L = (int)(e.i >> 23) - 127;
     L     = L < tex->first ? tex->first : L >= tex->levels ? tex->levels - 1 : L;
 
-    if (!actor && h->kind != K_WATER) {
+    int kind = h->kind;
+    if (!actor && kind != K_WATER) {
         // Straight lines are off by about a quarter of the way over the
         // triangle times how much nearer its near end is
         const float lo = minf(a->iw, minf(b->iw, c->iw)), hi = maxf(a->iw, maxf(b->iw, c->iw));
-        const float far_u = maxf(fabsf(b->u - a->u), fabsf(c->u - a->u)), far_v = maxf(fabsf(b->v - a->v), fabsf(c->v - a->v));
-        if (maxf(far_u, far_v) * (hi - lo) > 2.5f * lo * (float)(1 << L)) {
-            flags |= F_PERSP;
-            PLANE(u, a->u * a->iw, b->u * b->iw, c->u * c->iw)
-            PLANE(v, a->v * a->iw, b->v * b->iw, c->v * c->iw)
-        }
+        if (maxf(maxf(fabsf(bu), fabsf(cu)), maxf(fabsf(bv), fabsf(cv))) * (hi - lo) > 2.5f * lo * (float)(1 << L)) flags |= F_PERSP;
+    }
+    if (flags & F_PERSP) {
+        PLANE(float, o->f.u, a->u * a->iw, b->u * b->iw, c->u * c->iw, 1.0f)
+        PLANE(float, o->f.v, a->v * a->iw, b->v * b->iw, c->v * c->iw, 1.0f)
+    } else {
+        const float one = 65536.0f / (float)(1 << L);
+        PLANE(int32_t, o->i.u, a->u, b->u, c->u, one)
+        PLANE(int32_t, o->i.v, a->v, b->v, c->v, one)
     }
     if (actor) {
         const float n1 = b->ln - a->ln, n2 = c->ln - a->ln, f1 = b->lf - a->lf, f2 = c->lf - a->lf;
         const float nx = n1 * gx1 + n2 * gx2, ny = n1 * gy1 + n2 * gy2, fx = f1 * gx1 + f2 * gx2, fy = f1 * gy1 + f2 * gy2;
-        memset(o->l, 0, sizeof(o->l));
-        if (maxf(maxf(fabsf(nx), fabsf(ny)), maxf(fabsf(fx), fabsf(fy))) < 2000.0f) {
+        if ((area < 0 ? -area : area) > 24 * 512 && maxf(maxf(fabsf(nx), fabsf(ny)), maxf(fabsf(fx), fabsf(fy))) < 2000.0f) {
             o->l[0] = a->ln, o->l[1] = (int16_t)nx, o->l[2] = (int16_t)ny;
             o->l[3] = a->lf, o->l[4] = (int16_t)fx, o->l[5] = (int16_t)fy;
-        } else {  // a sliver: one light
-            o->l[0] = (int16_t)((a->ln + b->ln + c->ln) / 3), o->l[3] = (int16_t)((a->lf + b->lf + c->lf) / 3);
+        } else {  // under 24 pixels, or a sliver
+            kind    = K_SMALL;
+            o->l[0] = (int16_t)((a->ln + b->ln + c->ln) * 85 >> 14), o->l[3] = (int16_t)((a->lf + b->lf + c->lf) * 85 >> 14);
         }
     } else {
         o->k.ka = h->ka, o->k.kb = h->kb, o->k.rho = h->rho;
     }
-    o->kind = (uint8_t)h->kind, o->tex = (uint8_t)h->tex, o->level = (uint8_t)L, o->flags = (uint8_t)flags;
+    o->kind = (uint8_t)kind, o->tex = (uint8_t)h->tex, o->level = (uint8_t)L, o->flags = (uint8_t)flags;
 
     const int cls = h->kind == K_SKY ? 2 : h->kind == K_GROUND || h->kind == K_CUTOUT || h->kind == K_TUFT || h->kind == K_WATER ? 1 : 0;
     k->range[k->ntris++] = (uint32_t)(tx0 | tx1 << 4 | ty0 << 8 | ty1 << 12 | cls << 16);
@@ -663,6 +680,8 @@ static HOT void chunk_item(core_t* k, const stage_chunk_t* c) {
 static HOT void card_item(core_t* k, int first, int last) {
     const stage_set_t* set = S.f->set;
     const float         up[3] = {S.P[0][1], S.P[1][1], S.P[2][1]}, across = S.f->cam.focal * HALF_W * 16;
+    const float         per = 256 / 6.2831853f;
+    const int           wind1 = (int)(set->t * 1.6f * per), wind2 = (int)(set->t * 4.1f * per);
     how_t               how = {.kind = K_TUFT, .tex = (int)(set->card_tex - set->tex), .cull = 0};
     for (int i = first; i < last; i++) {
         const stage_card_t* q = &set->cards[i];
@@ -671,7 +690,9 @@ static HOT void card_item(core_t* k, int first, int last) {
         if (c[2] < NEAR_Z + 0.15f || c[2] > CARD_FAR || fabsf(c[0]) > S.kx * c[2] + q->w) continue;
         const float x = c[0] * across, y = -c[1] * across, hw = q->w * 0.5f * across;
         const float iw0 = 1.0f / c[2], iw1 = 1.0f / maxf(c[2] + up[2] * q->h, 0.1f);
-        const float lean = q->lean * across, tx = x + up[0] * q->h + lean, ty = y + up[1] * q->h;
+        // the wind: two waves
+        const int   w1 = wind1 + (int)((q->pos[0] * 0.7f + q->pos[2] * 0.4f) * per), w2 = wind2 + (int)(q->pos[0] * 3.0f * per);
+        const float lean = q->h * (wave_table[w1 & 255] * (0.10f / 127) + wave_table[w2 & 255] * (0.05f / 127)) * across, tx = x + up[0] * q->h + lean, ty = y + up[1] * q->h;
         const sv_t  v[4] = {
             {.sx = screen((x - hw) * iw0 + HALF_W * 16), .sy = screen(y * iw0 + HALF_H * 16), .iw = iw0, .u = q->u0, .v = q->v1},
             {.sx = screen((x + hw) * iw0 + HALF_W * 16), .sy = screen(y * iw0 + HALF_H * 16), .iw = iw0, .u = q->u1, .v = q->v1},
@@ -688,13 +709,49 @@ static HOT void card_item(core_t* k, int first, int last) {
     meter_lap(M_CARDS);
 }
 
+#define MAX_PARTS 512
+static struct {
+    int16_t  x, y, r;
+    uint8_t  cr, cg, cb;
+    uint16_t strength;
+    int32_t  iw;
+    float    fall;  // strength lost with each pixel of distance, squared
+} spark[MAX_PARTS];
+static int nsparks;
+
+static void place_sparks(const render_particle_t* p, int n) {
+    nsparks = 0;
+    for (int i = 0; i < n && nsparks < MAX_PARTS; i++, p++) {
+        float c[3];
+        if (p->strength == 0) continue;
+        to_camera(p->pos, c);
+        if (c[2] <= NEAR_Z) continue;
+        const float s = S.f->cam.focal * HALF_W / c[2];
+        const int   x = (int)(HALF_W + c[0] * s), y = (int)(HALF_H - c[1] * s);
+        int         r = (int)(p->size * s);
+        r             = r < 1 ? 1 : r > 64 ? 64 : r;
+        if (x + r < 0 || x - r >= DEMO_W || y + r < 0 || y - r >= DEMO_H) continue;
+        spark[nsparks].x = (int16_t)x, spark[nsparks].y = (int16_t)y, spark[nsparks].r = (int16_t)r;
+        spark[nsparks].cr = (uint8_t)(p->colour >> 11), spark[nsparks].cg = (uint8_t)((p->colour >> 5) & 63), spark[nsparks].cb = (uint8_t)(p->colour & 31);
+        spark[nsparks].strength = p->strength, spark[nsparks].iw = (int32_t)(DEPTH / c[2]);
+        spark[nsparks].fall = r == 1 ? 0 : p->strength * 256.0f / (r * r);
+        nsparks++;
+    }
+}
+
 static void core_setup(core_t* k) {
     const stage_frame_t* f = S.f;
     for (;;) {
         const int n = __atomic_fetch_add(&S.next_item, 1, __ATOMIC_RELAXED);
         if (n >= S.nitems) break;
         const int i = S.item[n];
-        if (i < f->nactors) {
+        if (i == FLAME_ITEM) {
+            f->flame();
+            meter_lap(M_FLAME);
+        } else if (i == SPARKS_ITEM) {
+            place_sparks(f->parts, f->sparks());
+            meter_lap(M_LIGHTS);
+        } else if (i < f->nactors) {
             actor_item(k, f->actors[i]);
         } else if (i < f->nactors + f->set->nchunks) {
             chunk_item(k, &f->set->chunks[i - f->nactors]);
@@ -718,38 +775,40 @@ typedef struct {
 INLINE edge_t edge(const int16_t* x, const int16_t* y, int a, int b, int row) {
     const float s = (float)(x[b] - x[a]) / (float)(y[b] - y[a]);
     edge_t      e;
-    e.x  = (int32_t)((x[a] + (float)(row * 16 + 8 - y[a]) * s) * 4096.0f);
+    e.x  = (int32_t)((x[a] + (float)(row * 16 + 8 - y[a]) * s) * 4096.0f) + 0x7FFF;  // >> 16 is the first pixel whose middle is right of it
     e.dx = (int32_t)minf(maxf(s * 65536.0f, -2.0e9f), 2.0e9f);
     return e;
 }
 
 // Runs the code given for each row with pixels: y, and xs to xe (that one not)
-#define ROWS(T, ...)                                                                                           \
-    int y = (T->y[0] + 7) >> 4, end = (T->y[2] + 7) >> 4;                                                      \
-    if (y < ty0) y = ty0;                                                                                      \
-    if (end > ty0 + TILE_H) end = ty0 + TILE_H;                                                                \
-    if (end > DEMO_H) end = DEMO_H;                                                                            \
-    if (y >= end) return;                                                                                      \
-    const int mid = (T->y[1] + 7) >> 4, x_end = tx0 + TILE_W < DEMO_W ? tx0 + TILE_W : DEMO_W;                 \
-    edge_t    lng = edge(T->x, T->y, 0, 2, y);                                                                 \
-    while (y < end) {                                                                                          \
-        const int upper = y < mid, stop = upper && mid < end ? mid : end;                                      \
-        edge_t    sht = upper ? edge(T->x, T->y, 0, 1, y) : edge(T->x, T->y, 1, 2, y);                         \
-        for (; y < stop; y++, lng.x += lng.dx, sht.x += sht.dx) {                                              \
-            int xs = ((T->flags & F_RIGHT ? lng.x : sht.x) + 0x7FFF) >> 16;                                    \
-            int xe = ((T->flags & F_RIGHT ? sht.x : lng.x) + 0x7FFF) >> 16;                                    \
-            if (xs < tx0) xs = tx0;                                                                            \
-            if (xe > x_end) xe = x_end;                                                                        \
-            if (xs >= xe) continue;                                                                            \
-            __VA_ARGS__                                                                                        \
-        }                                                                                                      \
+#define ROWS(T, ...)                                                                                            \
+    int y = (T->y[0] + 7) >> 4, end = (T->y[2] + 7) >> 4;                                                       \
+    if (y < ty0) y = ty0;                                                                                       \
+    if (end > ty0 + TILE_H) end = ty0 + TILE_H;                                                                 \
+    if (end > DEMO_H) end = DEMO_H;                                                                             \
+    if (y >= end) return;                                                                                       \
+    const int mid = (T->y[1] + 7) >> 4, x_end = tx0 + TILE_W < DEMO_W ? tx0 + TILE_W : DEMO_W;                  \
+    const int right = T->flags & F_RIGHT;                                                                       \
+    edge_t    lng = edge(T->x, T->y, 0, 2, y), l, r;                                                            \
+    while (y < end) {                                                                                           \
+        const int    upper = y < mid, stop = upper && mid < end ? mid : end;                                    \
+        const edge_t sht   = upper ? edge(T->x, T->y, 0, 1, y) : edge(T->x, T->y, 1, 2, y);                     \
+        l = right ? lng : sht, r = right ? sht : lng;                                                           \
+        do {                                                                                                    \
+            int xs = l.x >> 16, xe = r.x >> 16;                                                                 \
+            l.x += l.dx, r.x += r.dx;                                                                           \
+            if (xs < tx0) xs = tx0;                                                                             \
+            if (xe > x_end) xe = x_end;                                                                         \
+            if (xs < xe) {                                                                                      \
+                __VA_ARGS__                                                                                     \
+            }                                                                                                   \
+        } while (++y < stop);                                                                                   \
+        lng = right ? l : r;                                                                                    \
     }
 
 static HOT void draw_shade(core_t* k, const shade_t* t, int tx0, int ty0) {
     ROWS(t, memset(k->mask + (y - ty0) * TILE_W + xs - tx0, 1, (size_t)(xe - xs));)
 }
-
-#define DEPTH 268435456.0f  // 1/z = 1; the near plane is at 4
 
 // three fields of 10 bits, 5.4 and one for too much, to RGB565
 INLINE uint16_t to565(uint32_t s) {
@@ -758,121 +817,141 @@ INLINE uint16_t to565(uint32_t s) {
     return (uint16_t)(((s >> 13) & 0xF800) | ((s >> 8) & 0x07E0) | ((s >> 4) & 0x1F));
 }
 
-INLINE void fill(core_t* k, const tri_t* t, int tx0, int ty0, const int kind, const int persp) {
-    const tex_t* tex   = &S.tex[t->tex];
-    const float  iwx   = t->iwx;
-    int          drawn = 0;
-    int          L     = t->level;
-    float        scale = 65536.0f / (float)(1 << L);
-    const int32_t dz   = (int32_t)(iwx * DEPTH);
-    float        u0 = t->u * (persp ? 65536.0f : scale), ux = t->ux * (persp ? 65536.0f : scale), uy = t->uy * (persp ? 65536.0f : scale);
-    float        v0 = t->v * (persp ? 65536.0f : scale), vx = t->vx * (persp ? 65536.0f : scale), vy = t->vy * (persp ? 65536.0f : scale);
-    int32_t      du = persp ? 0 : (int32_t)ux, dv = persp ? 0 : (int32_t)vx;
-    const uint32_t* px = tex->px[L];
-    uint32_t     um = (1u << (tex->shift - L)) - 1, sh = tex->shift - L, vm = ((uint32_t)tex->h >> L) - 1;
-    const uint32_t ka = t->k.ka, kb = t->k.kb;
-    const int32_t dn = kind == K_ACTOR ? t->l[1] : 0, df = kind == K_ACTOR ? t->l[4] : 0;
-    ROWS(t, {
-        int32_t*      zp = k->depth + (y - ty0) * TILE_W + xs - tx0;
-        uint16_t*     cp = k->colour + (y - ty0) * TILE_W + xs - tx0;
-        const uint8_t* mp = k->mask + (y - ty0) * TILE_W + xs - tx0;
-        const dots_t* dots = S.dots[y & 3];
-        const float   fx = xs;
-        const float   fy = y;
-        float         iw = t->iw + iwx * fx + t->iwy * fy;
-        int32_t       z  = (int32_t)(iw * DEPTH);
-        float         uu = u0 + ux * fx + uy * fy;
-        float         vv = v0 + vx * fx + vy * fy;
-        int32_t       u, v, n = 0, f = 0;
-        float         w = 1;
-        if (persp) {
-            w = 1.0f / iw;
-            u = (int32_t)(uu * w), v = (int32_t)(vv * w);
+typedef struct {  // a texture's level
+    const uint32_t* px;
+    uint32_t        um, vm, sh;
+} level_t;
+
+INLINE level_t level_of(const tex_t* t, int L) {
+    const uint32_t sh = (uint32_t)(t->shift - L);
+    return (level_t){t->px[L], (1u << sh) - 1, ((uint32_t)t->h >> L) - 1, sh};
+}
+
+// n pixels from x on, u, v in 16.16 texels of the level; returns how many it drew
+INLINE int span(core_t* k, const int kind, int32_t* zp, uint16_t* cp, const uint8_t* mp, const dots_t* dots, int x, int n, int32_t z, int32_t dz, int32_t u0,
+                int32_t du, int32_t v0, int32_t dv, const level_t t, int32_t ln, int32_t dn, int32_t lf, int32_t df) {
+    int drawn = 0, i = 0;
+    for (;;) {
+        // what is hidden goes by quickly
+        if (kind == K_SKY) {
+            while (zp[i] != 0)
+                if (++i >= n) return drawn;
         } else {
-            u = (int32_t)uu, v = (int32_t)vv;
-        }
-        if (kind == K_ACTOR) {
-            const float ax = fx + 0.5f - t->x[0] * (1 / 16.0f);
-            const float ay = fy + 0.5f - t->y[0] * (1 / 16.0f);
-            n = (int32_t)(t->l[0] + t->l[1] * ax + t->l[2] * ay);
-            f = (int32_t)(t->l[3] + t->l[4] * ax + t->l[5] * ay);
-        }
-        int x = xs;
-        while (x < xe) {
-            int run = xe - x;
-            int32_t u1 = 0;
-            int32_t v1 = 0;
-            int32_t ru = u;
-            int32_t rv = v;
-            if (persp) {
-                if (run > 16) run = 16;
-                if (kind != K_SKY) {
-                    union {
-                        float    f;
-                        uint32_t i;
-                    } e = {t->k.rho * w * 1.15f};
-                    L   = (int)(e.i >> 23) - 127;
-                    L   = L < tex->first ? tex->first : L >= tex->levels ? tex->levels - 1 : L;
-                    px = tex->px[L], sh = tex->shift - L, um = (1u << sh) - 1, vm = ((uint32_t)tex->h >> L) - 1;
-                }
-                iw += iwx * run, uu += ux * run, vv += vx * run;
-                w  = 1.0f / iw;
-                u1 = (int32_t)(uu * w), v1 = (int32_t)(vv * w);
-                du = run == 16 ? (u1 - u) >> 4 : (u1 - u) / run;
-                dv = run == 16 ? (v1 - v) >> 4 : (v1 - v) / run;
-                du >>= L, dv >>= L, ru >>= L, rv >>= L;
+            while (z <= zp[i]) {
+                z += dz;
+                if (++i >= n) return drawn;
             }
-            const int stop_ = x + run;
-            for (; x < stop_; x++, zp++, cp++, mp++, ru += du, rv += dv, z += dz, n += dn, f += df) {
-                if (kind == K_SKY ? *zp != 0 : z <= *zp) continue;
-                if (kind == K_WATER) {
-                    *zp = z, *cp = WATER_KEY, drawn++;
-                    continue;
+        }
+        int32_t u = u0 + du * i, v = v0 + dv * i, a1 = ln + dn * i, a2 = lf + df * i;
+        do {
+            const dots_t*  q  = &dots[(x + i) & 3];
+            const uint32_t tu = ((uint32_t)(u + q->su) >> 16) & t.um;
+            uint32_t       tv = (uint32_t)((v + q->sv) >> 16);
+            u += du, v += dv;
+            if (__builtin_expect(tv > t.vm, 0)) tv = (int32_t)tv < 0 ? 0 : t.vm;
+            if (kind == K_SKY) {
+                const uint32_t a = ((const uint16_t*)t.px)[tv << t.sh | tu];
+                if (ln == 16) {
+                    cp[i] = (uint16_t)a;
+                } else {
+                    const uint32_t s = (((a | a << 16) & 0x07E0F81Fu) * (uint32_t)ln) >> 4 & 0x07E0F81Fu;
+                    cp[i]            = (uint16_t)(s | s >> 16);
                 }
-                const dots_t*  q  = &dots[x & 3];
-                const uint32_t tu = ((uint32_t)(ru + q->su) >> 16) & um;
-                uint32_t       tv = (uint32_t)((rv + q->sv) >> 16);
-                if (__builtin_expect(tv > vm, 0)) tv = (int32_t)tv < 0 ? 0 : vm;
-                if (kind == K_SKY) {
-                    const uint32_t a = ((const uint16_t*)px)[tv << sh | tu];
-                    if (ka == 16) {
-                        *cp = (uint16_t)a;
-                    } else {
-                        const uint32_t s = (((a | a << 16) & 0x07E0F81Fu) * ka) >> 4 & 0x07E0F81Fu;
-                        *cp              = (uint16_t)(s | s >> 16);
-                    }
-                    drawn++;
-                    continue;
-                }
-                const uint32_t a = px[tv << sh | tu];
-                if ((kind == K_CUTOUT || kind == K_TUFT) && a == 0) continue;
+                drawn++;
+                continue;
+            }
+            const uint32_t a = t.px[tv << t.sh | tu];
+            if (kind == K_ACTOR || kind == K_SMALL) {
+                // its light is fainter and has finer steps, 64 to 1: red
+                // and blue together, green apart
+                uint32_t n1 = (uint32_t)ln, n2 = (uint32_t)lf;
                 if (kind == K_ACTOR) {
-                    // its light is fainter and has finer steps, 64 to 1: red
-                    // and blue together, green apart
-                    const uint32_t ln = (uint32_t)(n + (q->dk >> 2)) >> 6, lf = (uint32_t)(f + (q->dk >> 2)) >> 6;
-                    const uint32_t g    = ((a >> 10) & 31) * ln + ((a >> 15) & 31) * lf + ((q->d & 15) << 1);
-                    uint32_t       rb   = (a & 0x01F0001Fu) * ln + ((a >> 5) & 0x01F0001Fu) * lf + ((q->d & 0x00F0000Fu) << 2);
-                    const uint32_t over = rb & 0x80000800u;
-                    if (__builtin_expect(over != 0, 0)) rb |= over - (over >> 5);
-                    *zp = z;
-                    *cp = (uint16_t)(((rb >> 15) & 0xF800) | (g > 2047 ? 2047 : g) >> 5 << 5 | ((rb >> 6) & 31));
-                    drawn++;
+                    n1 = (uint32_t)(a1 + (q->dk >> 2)) >> 6, n2 = (uint32_t)(a2 + (q->dk >> 2)) >> 6;
+                    a1 += dn, a2 += df;
+                }
+                const uint32_t g    = ((a >> 10) & 31) * n1 + ((a >> 15) & 31) * n2 + ((q->d & 15) << 1);
+                uint32_t       rb   = (a & 0x01F0001Fu) * n1 + ((a >> 5) & 0x01F0001Fu) * n2 + ((q->d & 0x00F0000Fu) << 2);
+                const uint32_t over = rb & 0x80000800u;
+                if (__builtin_expect(over != 0, 0)) rb |= over - (over >> 5);
+                cp[i] = (uint16_t)(((rb >> 15) & 0xF800) | (g > 2047 ? 2047 : g) >> 5 << 5 | ((rb >> 6) & 31));
+            } else {
+                if ((kind == K_CUTOUT || kind == K_TUFT) && a == 0) {  // a hole
+                    z += dz;
                     continue;
                 }
                 uint32_t s = q->d;
                 if (kind == K_TUFT) {
-                    s += (a & FIELDS) * ka + ((a >> 5) & FIELDS) * kb;
+                    s += (a & FIELDS) * (uint32_t)ln + ((a >> 5) & FIELDS) * (uint32_t)lf;
                 } else {
-                    s += (a & FIELDS) * q->ka + ((a >> 5) & FIELDS) * (kind == K_GROUND && *mp ? q->dark : q->kb);
+                    s += (a & FIELDS) * q->ka + ((a >> 5) & FIELDS) * (kind == K_GROUND && mp[i] ? q->dark : q->kb);
                 }
-                *zp = z;
-                *cp = to565(s);
-                drawn++;
+                cp[i] = to565(s);
             }
-            if (persp) u = u1, v = v1;
-        }
-        if (kind == K_WATER) k->water = 1;
-    })
+            zp[i] = z;
+            z += dz;
+            drawn++;
+        } while (++i < n && (kind == K_SKY ? zp[i] == 0 : z > zp[i]));
+        if (i >= n) return drawn;
+    }
+}
+
+INLINE void fill(core_t* k, const tri_t* t, int tx0, int ty0, const int kind, const int persp) {
+    const tex_t* tex   = &S.tex[t->tex];
+    int          drawn = 0;
+    const int    ax = t->x[0] >> 4, ay = t->y[0] >> 4;
+    const int32_t z0 = t->z, dz = t->zx, zy = t->zy;
+    const int32_t dn = kind == K_ACTOR ? t->l[1] : 0, df = kind == K_ACTOR ? t->l[4] : 0;
+    const int32_t ny = kind == K_ACTOR ? t->l[2] : 0, fy = kind == K_ACTOR ? t->l[5] : 0;
+    const int32_t n0 = kind == K_ACTOR || kind == K_SMALL ? t->l[0] : t->k.ka, f0 = kind == K_ACTOR || kind == K_SMALL ? t->l[3] : t->k.kb;
+    level_t       lev = level_of(tex, t->level);
+    if (kind == K_WATER) k->water = 1;
+    // a tile's row y is at (y - ty0) * TILE_W
+    int32_t* const  zt = k->depth - ty0 * TILE_W - tx0;
+    uint16_t* const ct = k->colour - ty0 * TILE_W - tx0;
+    uint8_t* const  mt = k->mask - ty0 * TILE_W - tx0;
+    if (!persp) {
+        const int32_t u0 = t->i.u, ux = t->i.ux, uy = t->i.uy, v0 = t->i.v, vx = t->i.vx, vy = t->i.vy;
+        ROWS(t, {
+            const int     dx = xs - ax, dy = y - ay, at = y * TILE_W + xs;
+            const int32_t z = z0 + dz * dx + zy * dy;
+            if (kind == K_WATER) {
+                int32_t zz = z;
+                for (int i = 0; i < xe - xs; i++, zz += dz)
+                    if (zz > zt[at + i]) zt[at + i] = zz, ct[at + i] = WATER_KEY, drawn++;
+            } else {
+                drawn += span(k, kind, zt + at, ct + at, mt + at, S.dots[y & 3], xs, xe - xs, z, dz, u0 + ux * dx + uy * dy, ux, v0 + vx * dx + vy * dy, vx, lev,
+                              n0 + dn * dx + ny * dy, dn, f0 + df * dx + fy * dy, df);
+            }
+        })
+    } else {
+        const float ux = t->f.ux, vx = t->f.vx, wx = dz * (1 / DEPTH), rho = t->k.rho * 1.15f;
+        ROWS(t, {
+            const int   dx = xs - ax, dy = y - ay;
+            int32_t     z = z0 + dz * dx + zy * dy;
+            float       iw = z0 * (1 / DEPTH) + wx * dx + zy * (1 / DEPTH) * dy, uu = t->f.u + ux * dx + t->f.uy * dy, vv = t->f.v + vx * dx + t->f.vy * dy;
+            float       w = 65536.0f / iw;
+            int32_t     u = (int32_t)(uu * w), v = (int32_t)(vv * w);
+            for (int x = xs; x < xe;) {
+                const int run = xe - x > 16 ? 16 : xe - x, at = y * TILE_W + x;
+                int       L   = t->level;
+                if (kind != K_SKY) {
+                    union {
+                        float    f;
+                        uint32_t i;
+                    } e = {rho * (1 / 65536.0f) * w};
+                    L   = (int)(e.i >> 23) - 127;
+                    L   = L < tex->first ? tex->first : L >= tex->levels ? tex->levels - 1 : L;
+                    lev = level_of(tex, L);
+                }
+                iw += wx * run, uu += ux * run, vv += vx * run;
+                w                 = 65536.0f / iw;
+                const int32_t u1 = (int32_t)(uu * w), v1 = (int32_t)(vv * w);
+                const int32_t du = run == 16 ? (u1 - u) >> 4 : (u1 - u) / run, dv = run == 16 ? (v1 - v) >> 4 : (v1 - v) / run;
+                drawn += span(k, kind, zt + at, ct + at, mt + at, S.dots[y & 3], x, run, z, dz, u >> L, du >> L, v >> L, dv >> L, lev, n0, 0, f0, 0);
+                u = u1, v = v1, x += run, z += dz * run;
+            }
+        })
+    }
     k->pixels += (uint32_t)drawn;
     k->triangles++;
 }
@@ -891,6 +970,7 @@ DRAW(draw_sky, K_SKY, 0)
 DRAW(draw_sky_p, K_SKY, 1)
 DRAW(draw_water, K_WATER, 0)
 DRAW(draw_actor, K_ACTOR, 0)
+DRAW(draw_small, K_SMALL, 0)
 
 // ------------------------------------------------------ the fire, the sparks
 
@@ -922,36 +1002,6 @@ static HOT void draw_glow(core_t* k, const stage_glow_t* g, int tx0, int ty0, in
             const uint32_t p = g->px[tv * g->w + tu];
             if (p) k->colour[o] = add565(k->colour[o], p >> 11, (p >> 5) & 63, p & 31);
         }
-    }
-}
-
-#define MAX_PARTS 512
-static struct {
-    int16_t  x, y, r;
-    uint8_t  cr, cg, cb;
-    uint16_t strength;
-    int32_t  iw;
-    float    fall;  // strength lost with each pixel of distance, squared
-} spark[MAX_PARTS];
-static int nsparks;
-
-static void place_sparks(const render_particle_t* p, int n) {
-    nsparks = 0;
-    for (int i = 0; i < n && nsparks < MAX_PARTS; i++, p++) {
-        float c[3];
-        if (p->strength == 0) continue;
-        to_camera(p->pos, c);
-        if (c[2] <= NEAR_Z) continue;
-        const float s = S.f->cam.focal * HALF_W / c[2];
-        const int   x = (int)(HALF_W + c[0] * s), y = (int)(HALF_H - c[1] * s);
-        int         r = (int)(p->size * s);
-        r             = r < 1 ? 1 : r > 64 ? 64 : r;
-        if (x + r < 0 || x - r >= DEMO_W || y + r < 0 || y - r >= DEMO_H) continue;
-        spark[nsparks].x = (int16_t)x, spark[nsparks].y = (int16_t)y, spark[nsparks].r = (int16_t)r;
-        spark[nsparks].cr = (uint8_t)(p->colour >> 11), spark[nsparks].cg = (uint8_t)((p->colour >> 5) & 63), spark[nsparks].cb = (uint8_t)(p->colour & 31);
-        spark[nsparks].strength = p->strength, spark[nsparks].iw = (int32_t)(DEPTH / c[2]);
-        spark[nsparks].fall = r == 1 ? 0 : p->strength * 256.0f / (r * r);
-        nsparks++;
     }
 }
 
@@ -1007,10 +1057,11 @@ static HOT void draw_tiles(core_t* k) {
                     const tri_t* t = &S.tris[from->refs[i]];
                     const int    p = t->flags & F_PERSP;
                     if (meter_deep && t->kind != kind) {
-                        if (kind >= 0) meter_lap(M_BAKED + kind);
+                        if (kind >= 0) meter_lap(M_BAKED + (kind > K_ACTOR ? K_ACTOR : kind));
                         kind = t->kind;
                     }
                     switch (t->kind) {
+                        case K_SMALL: draw_small(k, t, tx0, ty0); break;
                         case K_ACTOR: draw_actor(k, t, tx0, ty0); break;
                         case K_BAKED: (p ? draw_baked_p : draw_baked)(k, t, tx0, ty0); break;
                         case K_GROUND: (p ? draw_ground_p : draw_ground)(k, t, tx0, ty0); break;
@@ -1022,7 +1073,7 @@ static HOT void draw_tiles(core_t* k) {
                 }
             }
         }
-        meter_lap(kind < 0 ? M_BAKED : M_BAKED + kind);
+        meter_lap(M_BAKED + (kind < 0 ? 0 : kind > K_ACTOR ? K_ACTOR : kind));
         // For the pond: where it begins, and what stands before it
         uint8_t* top = S.top[tile];
         memset(top, 255, TILE_W);
@@ -1056,12 +1107,9 @@ static HOT void draw_tiles(core_t* k) {
 
 static int16_t shore[DEMO_W];
 static int     shore_y0;
-static int8_t  wave_table[256];
 
 static void find_shore(void) {
     static int16_t top[DEMO_W];
-    if (wave_table[64] == 0)
-        for (int i = 0; i < 256; i++) wave_table[i] = (int8_t)(127 * sinf(i * 6.2831853f / 256));
     shore_y0 = DEMO_H;
     for (int x = 0; x < DEMO_W; x++) {
         top[x] = -1;
@@ -1083,7 +1131,7 @@ static void find_shore(void) {
 // Each column mirrors what stands above its far shore, moved by ripples,
 // darker, with a little of the water's own blue
 static HOT void mirror(int xa, int xb) {
-    const float    t    = S.f->set->water_t;
+    const float    t    = S.f->set->t;
     uint32_t       last = 0x0882;  // the night sky, where nothing is known
     uint16_t       line[DEMO_W / 2];
     for (int y = shore_y0; y < DEMO_H; y++) {
@@ -1188,7 +1236,17 @@ void stage_draw(uint16_t* fb, const stage_frame_t* f) {
         for (; j > 0 && sort_key[S.item[j - 1]] > d; j--) S.item[j] = S.item[j - 1];
         S.item[j] = it;
     }
-    S.nitems = n, S.next_item = 0;
+    // first of all what takes long: the flames and the sparks
+    int jobs = 0, job[2];
+    if (f->sparks != NULL) job[jobs++] = SPARKS_ITEM;
+    if (f->glow != NULL && f->flame != NULL) {
+        const float mid[3] = {f->glow->pos[0], f->glow->pos[1] + f->glow->size[1] * 0.5f, f->glow->pos[2]};
+        if (in_sight(mid, f->glow->size[0] + f->glow->size[1] * 0.5f, &z)) job[jobs++] = FLAME_ITEM;
+    }
+    memmove(S.item + jobs, S.item, (size_t)n * sizeof(int));
+    memcpy(S.item, job, (size_t)jobs * sizeof(int));
+    S.nitems = n + jobs, S.next_item = 0;
+    nsparks = 0;
     for (int c = 0; c < CORES; c++) {
         core_t* k = &S.core[c];
         k->ntris = k->nrefs = k->nshades = 0;
@@ -1200,7 +1258,6 @@ void stage_draw(uint16_t* fb, const stage_frame_t* f) {
     float pond[3];
     to_camera(f->set->pond, pond);
     S.pond_iw = (int32_t)(DEPTH * (pond[2] > NEAR_Z ? 1.0f / pond[2] : 0.4f));
-    place_sparks(f->parts, f->nparts);
 
     meter_lap(M_SORT);
     uint64_t t0 = now();

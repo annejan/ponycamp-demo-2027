@@ -96,6 +96,33 @@ static int load_textures(stage_tex_t* out, int n, const uint8_t* b, const uint8_
     return 0;
 }
 
+// The tufts' pictures are empty at the top: leave that part out
+static void trim_cards(void) {
+    const stage_tex_t* t = &C.tex[C.ntex - 1];
+    const uint32_t*    px = t->level[0];
+    for (int i = 0; px != NULL && i < C.ncard; i++) {
+        stage_card_t* q   = &C.card[i];
+        const int     x0  = (int)q->u0, x1 = (int)q->u1, y1 = (int)q->v1;
+        int           top = (int)q->v0, empty = 1;
+        for (int j = 0; j < i; j++)  // one of its kind was there before: only v0 was moved
+            if (C.card[j].u0 == q->u0 && C.card[j].v1 == q->v1) {
+                top = (int)C.card[j].v0 + 3, empty = 0;
+                break;
+            }
+        for (; empty && top < y1; top++)
+            for (int x = x0; x < x1; x++)
+                if (px[top * t->w + x]) {
+                    empty = 0;
+                    top--;
+                    break;
+                }
+        top -= 3;  // the small levels spread a little
+        if (top <= (int)q->v0) continue;
+        q->h *= (q->v1 - top) / (q->v1 - q->v0);
+        q->v0 = (float)top;
+    }
+}
+
 static int load_set(const uint8_t* b, size_t size) {
     memset(&C, 0, sizeof(C));
     C.card  = big_alloc(MAX_CARD * sizeof(C.card[0]));
@@ -123,6 +150,7 @@ static int load_set(const uint8_t* b, size_t size) {
         memcpy(c->sphere, p + 32, 16);
     }
     memcpy(C.card, p, (size_t)C.ncard * 64), p += C.ncard * 64;
+    trim_cards();
     memcpy(C.bulb, p, (size_t)C.nbulb * 16), p += C.nbulb * 16;
     memcpy(C.lantern, p, (size_t)C.nlantern * 12), p += C.nlantern * 12;
     memcpy(C.ground, p, sizeof(C.ground));
@@ -651,6 +679,49 @@ int camp_dark_done(uint32_t t_ms) {
 static uint64_t (*clock_us)(void);
 static uint32_t setup_us;
 
+// Everything that glows, for the stage to call when it likes, on either core
+static struct {
+    float t, kick, thud, flick, heat;
+    int   beat;
+} J;
+static int all_sparks(void) {
+    const float t = J.t, kick = J.kick, thud = J.thud, flick = J.flick;
+    const int   beat = J.beat;
+    np               = 0;
+    lights(t, kick, beat);
+    sparks_and_smoke(t);
+    part(0, 0.75f, 0, 1.5f, rgbf(1.0f, 0.42f, 0.10f), 0.30f * flick * N.fade);  // the glow in the air round it
+    if (N.flies > 0) {
+        if (t < T_CUT) fireflies(t, -1.6f, -5.0f, 2.6f, 0.9f);
+        else if (t < T_BACK) fireflies(t, -1.2f, -3.2f, 2.4f, 1.1f);
+        else fireflies(t, 0, -0.8f, 4.2f, 3.2f);
+    }
+
+    if (t >= T_CUT && t < T_CUT + 0.8f) {  // sparks out of the cable
+        const float age = t - T_CUT;
+        for (int i = 0; i < 60; i++) {
+            const float a = frand(i, 61) * 6.28f, v = 1.0f + 2.5f * frand(i, 62), up = 2.5f * frand(i, 63);
+            part(4.40f + cosf(a) * v * age, 0.5f + up * age - 4.5f * age * age, -2.5f + sinf(a) * v * age, 0.02f, rgbf(0.8f, 0.9f, 1), 1 - age / 0.8f);
+        }
+        part(4.40f, 0.5f, -2.5f, 1.3f, rgbf(0.7f, 0.85f, 1), expf(-age * 7));
+    }
+    if (thud > 0) {  // dust from under her hoof
+        float       foot[3];
+        const float l[3] = {0, -0.24f, 0.1f}, age = N.b - beat;
+        crew_point(PONY, H_FR2, l, foot);
+        for (int i = 0; i < 16; i++) {
+            const float a = i * 0.3927f + beat;
+            part(foot[0] + cosf(a) * 0.55f * sqrtf(age), 0.04f + 0.12f * age, foot[2] + sinf(a) * 0.55f * sqrtf(age), 0.09f + 0.1f * age,
+                 rgbf(0.40f, 0.36f, 0.32f), 0.40f * (1 - age));
+        }
+    }
+
+    return np;
+}
+static void all_flames(void) {
+    flame_frame(J.t, (0.75f + 0.25f * clampf(N.fire, 0, 1)) * J.heat * N.fade);
+}
+
 void camp_render(uint16_t* fb, uint32_t t_ms) {
     const uint64_t t0 = clock_us != NULL ? clock_us() : 0;
     meter_lap(M_NONE);
@@ -681,54 +752,12 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
     // The fire breathes: slow and quick flicker, and a push on the beat
     const float heat  = 1.0f + 0.10f * kick;
     const float flick = N.fire * heat * (0.92f + 0.08f * sinf(t * 11.0f) + 0.06f * sinf(t * 6.3f + 1) + 0.05f * sinf(t * 23.0f)) + 0.05f * N.glow;
-    np                = 0;
     meter_lap(M_SCENE);
-    lights(t, kick, beat);
-    sparks_and_smoke(t);
-    part(0, 0.75f, 0, 1.5f, rgbf(1.0f, 0.42f, 0.10f), 0.30f * flick * N.fade);  // the glow in the air round it
-    if (N.flies > 0) {
-        if (t < T_CUT) fireflies(t, -1.6f, -5.0f, 2.6f, 0.9f);
-        else if (t < T_BACK) fireflies(t, -1.2f, -3.2f, 2.4f, 1.1f);
-        else fireflies(t, 0, -0.8f, 4.2f, 3.2f);
-    }
-
-    meter_lap(M_LIGHTS);
     crew_begin();
     people(t, N.b);
     pony(t, N.b);
     others(t, N.b);
     meter_lap(M_CREW);
-    if (t >= T_CUT && t < T_CUT + 0.8f) {  // sparks out of the cable
-        const float age = t - T_CUT;
-        for (int i = 0; i < 60; i++) {
-            const float a = frand(i, 61) * 6.28f, v = 1.0f + 2.5f * frand(i, 62), up = 2.5f * frand(i, 63);
-            part(4.40f + cosf(a) * v * age, 0.5f + up * age - 4.5f * age * age, -2.5f + sinf(a) * v * age, 0.02f, rgbf(0.8f, 0.9f, 1), 1 - age / 0.8f);
-        }
-        part(4.40f, 0.5f, -2.5f, 1.3f, rgbf(0.7f, 0.85f, 1), expf(-age * 7));
-    }
-    if (thud > 0) {  // dust from under her hoof
-        float       foot[3];
-        const float l[3] = {0, -0.24f, 0.1f}, age = N.b - beat;
-        crew_point(PONY, H_FR2, l, foot);
-        for (int i = 0; i < 16; i++) {
-            const float a = i * 0.3927f + beat;
-            part(foot[0] + cosf(a) * 0.55f * sqrtf(age), 0.04f + 0.12f * age, foot[2] + sinf(a) * 0.55f * sqrtf(age), 0.09f + 0.1f * age,
-                 rgbf(0.40f, 0.36f, 0.32f), 0.40f * (1 - age));
-        }
-    }
-
-    // The grass leans with the wind: two waves, from a table
-    static int8_t wave[256];
-    if (wave[64] == 0)
-        for (int i = 0; i < 256; i++) wave[i] = (int8_t)(127 * sinf(i * 2 * PI / 256));
-    const float per = 256 / (2 * PI);
-    const int   w1 = (int)(t * 1.6f * per), w2 = (int)(t * 4.1f * per);
-    for (int i = 0; i < C.ncard; i++) {
-        stage_card_t* q = &C.card[i];
-        const int     a = w1 + (int)((q->pos[0] * 0.7f + q->pos[2] * 0.4f) * per), b = w2 + (int)(q->pos[0] * 3.0f * per);
-        q->lean         = q->h * (wave[a & 255] * (0.10f / 127) + wave[b & 255] * (0.05f / 127));
-    }
-    meter_lap(M_GRASS);
     stage_set_t set = {
         .tex         = C.tex,
         .ntex        = C.ntex,
@@ -739,7 +768,7 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
         .ncards      = C.ncard,
         .shadow_from = {0.06f * sinf(t * 9.0f), 2.5f + 0.06f * sinf(t * 13.0f), 0.06f * cosf(t * 10.0f)},
         .shadow      = 0.78f,
-        .water_t     = t,
+        .t           = t,
         .pond        = {0.7f, -0.13f, -4.6f},
     };
     const float zap = t >= T_CUT ? expf(-(t - T_CUT) * 9) : 0;
@@ -749,11 +778,8 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
         set.sky[k] = N.fade;
     }
     stage_glow_t glow = {{0, 0.10f, 0}, {1.25f * (0.35f + 0.65f * clampf(N.fire, 0, 1)), 1.95f * heat * N.fire + 0.1f}, FW, FH, flame_px};
-    if (N.fire > 0.08f) {
-        flame_frame(t, (0.75f + 0.25f * clampf(N.fire, 0, 1)) * heat * N.fade);
-    }
 
-    meter_lap(M_FLAME);
+    J.t = t, J.kick = kick, J.thud = thud, J.flick = flick, J.heat = heat, J.beat = beat;
     // What moves is lit here: the sky, the moon or the sun, the lamps, the
     // fire. The colours are in its texture, for each mood anew.
     static const float night[3][3] = {{0.91f, 0.95f, 1.21f}, {0.67f, 0.82f, 1.16f}, {1.14f, 0.87f, 0.74f}};
@@ -766,7 +792,7 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
     }
     const int     nactors = crew_actors(&frame_actors);
     stage_frame_t f       = {
-              .cam = cam, .set = &set, .glow = N.fire > 0.08f ? &glow : NULL, .parts = parts, .nparts = np, .actors = frame_actors, .nactors = nactors,
+              .cam = cam, .set = &set, .glow = N.fire > 0.08f ? &glow : NULL, .flame = all_flames, .parts = parts, .sparks = all_sparks, .actors = frame_actors, .nactors = nactors,
               .light = {.ambient = ambient[C.now] * N.fade * (1 + zap), .fire_pos = {0, 0.75f, 0}, .fire = 1.30f * flick * N.fade, .fire_radius = 8.5f},
     };
     for (int k = 0; k < 3; k++) f.light.sun[k] = dir[C.now][k] * sun[C.now] * N.fade;
