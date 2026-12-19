@@ -53,8 +53,8 @@ int crew_load(uint8_t* b, size_t size) {
     stage_actor_t* actors = W.actor != NULL ? W.actor : big_alloc(CREW_COUNT * sizeof(stage_actor_t));
     memset(&W, 0, sizeof(W));
     W.actor = actors;
-    W.error = "not a PCC2 file";
-    if (size < 20 || memcmp(b, "PCC2", 4) != 0) return -1;
+    W.error = "not a PCC3 file";
+    if (size < 20 || memcmp(b, "PCC3", 4) != 0) return -1;
     W.error = "no memory";
     if (actors == NULL) return -1;
     memset(actors, 0, CREW_COUNT * sizeof(stage_actor_t));
@@ -75,7 +75,7 @@ int crew_load(uint8_t* b, size_t size) {
             memcpy(place[j], v[j].p, 12);
             place[j][3] = v[j].u, place[j][4] = v[j].v;
         }
-        static const float slip[STAGE_LODS] = {3, 6, 12, 1e9f};  // less detail, less care; the shadow has no texture
+        static const float slip[STAGE_LODS] = {3, 6, 12, 20, 1e9f};  // less detail, less care; the shadow has no texture
         const int nq = place != NULL ? stage_pair((uint16_t*)(b + tris), (int)nt, (const float(*)[5])place, 0.02f, slip[i % STAGE_LODS]) : 0;
         free(place);
         a->mesh[i % STAGE_LODS] = (stage_mesh_t){.v = v, .quads = (const uint16_t*)(b + tris), .nv = (uint16_t)nv, .nq = (uint16_t)nq, .nt = (uint16_t)(nt - (uint32_t)nq * 2)};

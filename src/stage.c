@@ -26,6 +26,7 @@
 #include "meter.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -764,8 +765,12 @@ static void actor_item(core_t* k, const stage_actor_t* a) {
         meter_lap(M_SHADOWS);
     }
     if (!seen) return;
+    static float lod[3] = {180, 85, 50};
+#ifndef ESP_PLATFORM
+    if (getenv("STAGE_LOD")) sscanf(getenv("STAGE_LOD"), "%f,%f,%f", &lod[0], &lod[1], &lod[2]);
+#endif
     const float         px = S.f->cam.focal * HALF_W / maxf(z, 0.3f);  // pixels to a metre
-    const stage_mesh_t* m  = &a->mesh[px > 150 ? 0 : px > 70 ? 1 : 2];
+    const stage_mesh_t* m  = &a->mesh[px > lod[0] ? 0 : px > lod[1] ? 1 : px > lod[2] ? 2 : 3];
     actor_vertices(bones, m, k->verts, L->ambient * 4096.0f + 64);
     meter_lap(M_VERTS);
     setup_actor(k, k->verts, m);

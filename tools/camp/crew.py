@@ -170,7 +170,8 @@ class Body:
         segs = max(4, int(round(segs * self.q)))
         cap = max(1, int(round(cap * self.q))) if cap else 0
         if self.q < 0.4:
-            segs, cap = 3 if self.q < 0.25 else 4 if cap else 5, 0
+            thick = max(max(q[3] for q in path), max(q[4] if len(q) > 4 else 0 for q in path)) > 0.08
+            segs, cap = 3 if self.q < (0.25 if not thick else 0.22) else 4 if cap or self.q < 0.25 else 5, 0
         P = np.array([q[:3] for q in path], np.float32)
         RX = np.array([q[3] for q in path], np.float32)
         RY = np.array([q[4] if len(q) > 4 else q[3] for q in path], np.float32)
@@ -261,7 +262,7 @@ class Body:
             q = np.array(p) - ax * r[1] * np.cos(a)
             path.append((*q, r[0] * np.sin(a), r[2] * np.sin(a)))
         s = self.q
-        self.q = max(s, 0.75) if s > 0.4 else s
+        self.q = max(s, 0.75) if s > 0.4 else 0.5 if s > 0.25 and min(r) > 0.08 else s  # heads stay round
         self.tube(bone, path, cellname, segs, 0, side=side)
         self.q = s
 
@@ -502,7 +503,7 @@ t = np.floor(TEX * np.array([31, 63, 31]) + .5).astype(np.uint16)
 tex_at = put((t[..., 0] << 11 | t[..., 1] << 5 | t[..., 2]).astype("<u2").tobytes())
 heads = []
 for name, fn in makers:
-    for suffix, q in (("", 1.0), ("#", 0.5), ("##", 0.3), ("sh", 0.2)):  # the last one only throws the shadow
+    for suffix, q in (("", 1.0), ("#", 0.5), ("##", 0.3), ("###", 0.24), ("sh", 0.2)):  # the last one only throws the shadow
         b = fn(q)
         v, n, bi, uv, tr = b.done()
         if suffix == "sh":  # a shadow needs places only: one vertex for each
@@ -516,7 +517,7 @@ for name, fn in makers:
         if suffix != "#" or name in ("ann", "pony"):
             print(f"{name + suffix}: {len(v)} vertices, {len(tr)} triangles, {len(b.bones)} bones")
 base = (20 + len(heads) * 36 + 63) // 64 * 64
-out = struct.pack("<4s4I", b"PCC2", len(heads), W, H, tex_at + base)
+out = struct.pack("<4s4I", b"PCC3", len(heads), W, H, tex_at + base)
 for h in heads:
     out += struct.pack("<12s6I", h[0].encode(), *h[1:4], *[q + base for q in h[4:]])
 out += bytes(base - len(out)) + bytes(blob)

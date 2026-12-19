@@ -72,7 +72,7 @@ typedef struct {
 // ---- Those who move
 #define STAGE_BONES  18
 #define STAGE_ACTORS 16
-#define STAGE_LODS   4  // fine to coarse; the last one throws the shadow
+#define STAGE_LODS   5  // fine to coarse; the last one throws the shadow
 #define STAGE_VERTS  1500  // of one mesh
 
 typedef struct {
