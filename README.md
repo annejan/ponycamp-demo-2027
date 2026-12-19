@@ -5,6 +5,11 @@ invitation to PonyCamp 2027, 12 - 15 August: "The Shy Pony", the story of
 one night in the pony field, in three minutes and one song. A pony alone in
 the dark, deFEEST with a camp fire, and a goat with an appetite for cables.
 
+[![The Shy Pony on YouTube](https://i.ytimg.com/vi/Ym2Dr68nZn4/hqdefault.jpg)](https://www.youtube.com/watch?v=Ym2Dr68nZn4)
+
+Watch it on YouTube: https://www.youtube.com/watch?v=Ym2Dr68nZn4 (3:06,
+rendered on a PC from this source code).
+
 A deFEEST production by Kloot & Anus.
 
 ## What it shows of the badge
