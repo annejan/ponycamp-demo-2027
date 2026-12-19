@@ -25,7 +25,7 @@
 
 #include "meter.h"
 
-#include <math.h>
+#include "fastmath.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -79,7 +79,7 @@ INLINE float maxf(float a, float b) {
 #define MAX_TEX   8  // the last: the actors'
 #define ACTOR_TEX (MAX_TEX - 1)
 #define NEAR_Z    0.25f
-#define CARD_FAR  11.0f
+#define CARD_FAR  (S.w == DEMO_W ? 11.0f : 8.0f)
 // The picture may be smaller than DEMO_W x DEMO_H (stage_frame_t.w, h)
 #define HALF_W    S.half_w
 #define HALF_H    S.half_h
@@ -765,7 +765,7 @@ static void actor_item(core_t* k, const stage_actor_t* a) {
         meter_lap(M_SHADOWS);
     }
     if (!seen) return;
-    static float lod[3] = {180, 85, 50};
+    static float lod[3] = {260, 95, 52};
 #ifndef ESP_PLATFORM
     if (getenv("STAGE_LOD")) sscanf(getenv("STAGE_LOD"), "%f,%f,%f", &lod[0], &lod[1], &lod[2]);
 #endif
@@ -910,6 +910,7 @@ static struct {
 static int nsparks;
 
 static void place_sparks(const render_particle_t* p, int n) {
+    const int most = S.w * 3 / 20;
     nsparks = 0;
     for (int i = 0; i < n && nsparks < MAX_PARTS; i++, p++) {
         float c[3];
@@ -919,7 +920,7 @@ static void place_sparks(const render_particle_t* p, int n) {
         const float s = S.f->cam.focal * HALF_W / c[2];
         const int   x = (int)(HALF_W + c[0] * s), y = (int)(HALF_H - c[1] * s);
         int         r = (int)(p->size * s);
-        r             = r < 1 ? 1 : r > 64 ? 64 : r;
+        r             = r < 1 ? 1 : r > most ? most : r;
         if (x + r < 0 || x - r >= S.w || y + r < 0 || y - r >= S.h) continue;
         spark[nsparks].x = (int16_t)x, spark[nsparks].y = (int16_t)y, spark[nsparks].r = (int16_t)r;
         spark[nsparks].cr = (uint8_t)(p->colour >> 11), spark[nsparks].cg = (uint8_t)((p->colour >> 5) & 63), spark[nsparks].cb = (uint8_t)(p->colour & 31);

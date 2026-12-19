@@ -8,7 +8,7 @@
 
 #include "camp.h"
 
-#include <math.h>
+#include "fastmath.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -637,9 +637,9 @@ static const shot_t shots[] = {
     // the embers
     {T_OUTRO, {0.7f, 0.85f, -3.7f}, {-0.3f, 0.75f, -0.8f}, {0.5f, 0.95f, -4.3f}, {-0.2f, 0.85f, -0.5f}, 560, 1},
     // the morning
-    {T_DAWN, {1.7f, 0.42f, -7.3f}, {-0.2f, 1.1f, 0.0f}, {1.0f, 0.60f, -6.9f}, {-0.2f, 1.1f, 0.0f}, 580, 0},
+    {T_DAWN, {1.7f, 0.42f, -7.3f}, {-0.2f, 1.1f, 0.0f}, {1.0f, 0.60f, -6.9f}, {-0.2f, 1.1f, 0.0f}, 580, 1},
     {T_DAWN + 7, {0.55f, 0.75f, -3.1f}, {-0.9f, 0.35f, -1.4f}, {0.35f, 0.65f, -2.9f}, {-0.8f, 0.38f, -1.5f}, 600, 0},
-    {T_DAWN + 13, {2.8f, 1.8f, -5.4f}, {-0.3f, 0.9f, 0.0f}, {1.8f, 3.4f, -7.6f}, {-0.1f, 1.6f, 1.0f}, 560, 0},
+    {T_DAWN + 13, {2.8f, 1.8f, -5.4f}, {-0.3f, 0.9f, 0.0f}, {1.8f, 3.4f, -7.6f}, {-0.1f, 1.6f, 1.0f}, 560, 1},
 };
 #define SHOTS ((int)(sizeof(shots) / sizeof(shots[0])))
 
@@ -887,9 +887,13 @@ void camp_overlay(struct ov_frame_s* f, uint32_t t_ms) {
     words(f, id++, &font_small_hi, "presents", 250, shown(t, 1.6f, T_TITLE - 0.3f, 0.6f), cream);
     words(f, id++, &font_big_hi, "The Shy Pony", 60, shown(t, T_TITLE, T_VERSE - 0.2f, 0.7f), gold);
     words(f, id++, &font_small_hi, "a PonyCamp 2027 story", 130, shown(t, T_TITLE + 0.5f, T_VERSE - 0.2f, 0.7f), cream);
-    for (int i = 0; i < WORDS; i++)
-        if (t >= song_words[i].from - 0.2f && t < song_words[i].to + 0.3f)
-            words(f, i, &font_small_hi, song_words[i].text, 418, shown(t, song_words[i].from - 0.2f, song_words[i].to + 0.3f, 0.2f), song_words[i].loud ? gold : cream);
+    for (int i = 0; i < WORDS; i++) {
+        // one line at a time: gone before the next comes
+        float to = song_words[i].to + 0.3f;
+        if (i + 1 < WORDS && to > song_words[i + 1].from - 0.2f) to = song_words[i + 1].from - 0.2f;
+        if (t >= song_words[i].from - 0.2f && t < to)
+            words(f, i, &font_small_hi, song_words[i].text, 418, shown(t, song_words[i].from - 0.2f, to, 0.2f), song_words[i].loud ? gold : cream);
+    }
     // the morning: where and when, and who
     words(f, id++, &font_big_hi, "PonyCamp 2027", 40, shown(t, T_DAWN + 2.5f, T_END - 1, 1), gold);
     words(f, id++, &font_small_hi, "12 - 15 August  *  the pony field", 112, shown(t, T_DAWN + 3.5f, T_END - 1, 1), cream);

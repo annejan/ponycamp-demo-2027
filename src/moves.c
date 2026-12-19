@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "moves.h"
 
-#include <math.h>
+#include "fastmath.h"
 #include <string.h>
 
 #define PI 3.14159265f

@@ -176,7 +176,12 @@ class Body:
         RX = np.array([q[3] for q in path], np.float32)
         RY = np.array([q[4] if len(q) > 4 else q[3] for q in path], np.float32)
         if self.q < 0.7 and len(P) > 3:  # the coarse copy: fewer rings
-            keep = sorted({0, 1 + int(np.argmax((RX * RY)[1:-1])), len(P) - 1})  # with its widest
+            widest = 1 + int(np.argmax((RX * RY)[1:-1]))
+            keep = {0, widest, len(P) - 1}  # with its widest
+            if self.q > 0.25 and RX.max() > 0.08:  # a hat that ends in a point is round, not a cone
+                if RX[-1] < RX.max() * 0.4: keep.add((widest + len(P)) // 2)
+                if RX[0] < RX.max() * 0.4: keep.add(widest // 2)
+            keep = sorted(keep)
             P, RX, RY = P[keep], RX[keep], RY[keep]
         # fewer corners, as much area: no thinner, and nothing shows through
         wide = np.sqrt((2 * np.pi / segs) / np.sin(2 * np.pi / segs) / ((2 * np.pi / round_) / np.sin(2 * np.pi / round_)))

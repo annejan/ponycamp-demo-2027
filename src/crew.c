@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "crew.h"
 
-#include <math.h>
+#include "fastmath.h"
 #include <stdio.h>
 #include <string.h>
 
