@@ -10,6 +10,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "crew.h"
@@ -264,52 +265,13 @@ static void lights(float t, float kick, int beat) {
     }
 }
 
-// Fireworks beyond the trees: the sky, the pond and the whole field answer
-typedef struct {
-    float t, x, y, z;
-    int   c;
-} shell_t;
-static const float shell_c[6][3] = {{1.0f, 0.25f, 0.45f}, {0.35f, 0.75f, 1.0f}, {1.0f, 0.78f, 0.25f}, {0.40f, 1.0f, 0.45f}, {0.75f, 0.40f, 1.0f}, {1.0f, 0.50f, 0.15f}};
-#define SHELL_LIFE 2.3f
-#define CLIMB      1.0f
-static float flash[3];
-
-static void shell(const shell_t* s, float t, uint32_t id) {
-    const float  age = t - s->t;
-    const float* c   = shell_c[s->c];
-    if (age < -CLIMB || age > SHELL_LIFE) return;
-    if (age < 0) {
-        const float u = 1 + age / CLIMB;
-        for (int i = 0; i < 6; i++) {
-            const float v = fmaxf(0, u - i * 0.035f);
-            part(s->x, s->y * v * (2 - v), s->z, 0.16f - 0.02f * i, rgbf(1, 0.8f, 0.5f), 0.9f - 0.14f * i);
-        }
-        return;
-    }
-    const float fade = 1 - age / SHELL_LIFE;
-    const float hot  = expf(-age * 5);
-    for (int i = 0; i < 62; i++) {
-        const float z = 2 * frand(i, 70 + id) - 1, a = 2 * PI * frand(i, 90 + id), r = sqrtf(1 - z * z);
-        const float speed = 7.0f * (0.85f + 0.3f * frand(i, 110 + id));
-        for (int k = 0; k < 2; k++) {  // each star and its tail
-            const float b  = fmaxf(0, age - k * 0.10f);
-            const float sp = speed * (1 - expf(-b * 2.1f));
-            part(s->x + cosf(a) * r * sp, s->y + z * sp - 1.1f * b * b, s->z + sinf(a) * r * sp * 0.6f, k ? 0.10f : 0.15f,
-                 rgbf(mixf(c[0], 1, hot), mixf(c[1], 1, hot), mixf(c[2], 1, hot)),
-                 (k ? 0.45f : 1.0f) * powf(fade, 0.8f) * (fade < 0.5f ? 0.6f + 0.4f * sinf(t * 37 + i * 3) : 1));
-        }
-    }
-    part(s->x, s->y, s->z, 5.5f, rgbf(c[0] * 0.7f, c[1] * 0.7f, c[2] * 0.7f), 0.75f * expf(-age * 3.2f));
-    for (int k = 0; k < 3; k++) flash[k] += c[k] * expf(-age * 2.4f);
-}
-
 // ---------------------------------------------------------------- the camera
 
 typedef struct {
     float t, pos[3], at[3];
-} key_t;
+} camkey_t;
 // x right, y up, z north; a pair of equal times is a cut
-static const key_t keys[] = {
+static const camkey_t keys[] = {
     // over the pond, just above the water
     {0.0f, {2.6f, 0.42f, -7.9f}, {0.4f, 1.15f, 0.5f}},
     {7.0f, {1.5f, 0.50f, -6.6f}, {0.0f, 1.15f, 0.5f}},
@@ -327,12 +289,6 @@ static const key_t keys[] = {
     {45.0f, {0.8f, 3.2f, -8.2f}, {0.0f, 2.2f, 2.0f}},
 };
 #define KEYS ((int)(sizeof(keys) / sizeof(keys[0])))
-
-static const shell_t shells[] = {
-    {33.2f, 2.0f, 15.0f, 24, 0}, {34.6f, -6.0f, 13.5f, 25, 1}, {36.0f, 8.0f, 14.0f, 25, 2}, {37.2f, -1.5f, 16.5f, 24, 4},
-    {38.6f, 5.0f, 13.0f, 25, 3}, {39.6f, -8.0f, 15.5f, 25, 5}, {40.6f, 1.0f, 14.0f, 24, 1}, {41.3f, 7.5f, 16.0f, 25, 0},
-    {42.2f, -4.5f, 14.5f, 24, 2}, {43.0f, 3.0f, 16.0f, 24, 4}, {3.6f, -3.0f, 13.0f, 25, 2}, {9.0f, 4.0f, 14.0f, 25, 1},
-};
 
 static float catmull(float a, float b, float c, float d, float u) {
     return 0.5f * (2 * b + (c - a) * u + (2 * a - 5 * b + 4 * c - d) * u * u + (3 * b - a - 3 * c + d) * u * u * u);
@@ -381,6 +337,10 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
 
     float pos[3], at[3];
     camera(t, pos, at);
+#ifndef ESP_PLATFORM
+    const char* look = getenv("CAMP_LOOK");  // x,y,z,x,y,z: a camera by hand
+    if (look) sscanf(look, "%f,%f,%f,%f,%f,%f", &pos[0], &pos[1], &pos[2], &at[0], &at[1], &at[2]);
+#endif
     const float  dx = at[0] - pos[0], dy = at[1] - pos[1], dz = at[2] - pos[2];
     render_cam_t cam = {{(int32_t)lroundf(pos[0] * 512), (int32_t)lroundf(pos[1] * 512), (int32_t)lroundf(pos[2] * 512)},
                         {atan2f(dy, sqrtf(dx * dx + dz * dz)) * 512 / (2 * PI), -atan2f(dx, dz) * 512 / (2 * PI), 0},
@@ -392,9 +352,7 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
     const float heat  = 1.0f + 0.10f * kick;
     const float flick = heat * (0.92f + 0.08f * sinf(t * 11.0f) + 0.06f * sinf(t * 6.3f + 1) + 0.05f * sinf(t * 23.0f));
     np                = 0;
-    flash[0] = flash[1] = flash[2] = 0;
     flame_frame(t, heat);
-    for (int i = 0; i < (int)(sizeof(shells) / sizeof(shells[0])); i++) shell(&shells[i], t, (uint32_t)i);
     lights(t, kick, beat);
     sparks_and_smoke(t, heat);
     // the glow in the air round the fire
@@ -417,9 +375,9 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
         .water_t  = t,
     };
     for (int k = 0; k < 3; k++) {
-        set.ka[k]  = 1.0f + 0.9f * flash[k];
+        set.ka[k]  = 1.0f;
         set.kb[k]  = 1.0f * flick;
-        set.sky[k] = 1.0f + 0.35f * flash[k];
+        set.sky[k] = 1.0f;
     }
     render_set_set(&set);
     const render_glow_t glow = {{0, 0.10f, 0}, {1.25f, 1.95f * heat}, FW, FH, flame_px};
@@ -429,14 +387,20 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
     // What moves is lit here: the night from the moon's side, the fire
     render_light_t light = {
         {0.28f, 0.43f, 0.85f},
-        {0.30f + 0.4f * flash[0], 0.36f + 0.4f * flash[1], 0.55f + 0.4f * flash[2]},
-        {0.22f + 0.35f * flash[0], 0.24f + 0.35f * flash[1], 0.34f + 0.35f * flash[2]},
+        {0.30f, 0.36f, 0.55f},
+        {0.22f, 0.24f, 0.34f},
         {0, 0.75f, 0},
         {1.75f * flick, 1.02f * flick, 0.42f * flick},
         8.5f,
         {0, 0, 0}, 0, 0,
     };
-    static render_obj_t objs[RENDER_MAX_OBJECTS];
-    const int           n = crew_place(objs, RENDER_MAX_OBJECTS, t, beats);
+    crew_begin(pos);
+    for (int i = 0; i < CREW_COUNT; i++) {
+        const float a = i * 2 * PI / 13;
+        if (i < 13) crew_add(i, 2.1f * sinf(a), 0, 2.1f * cosf(a), a + PI, NULL);
+        else crew_add(i, 3.4f, 0, -1.5f, 0, NULL);
+    }
+    const render_obj_t* objs;
+    const int           n = crew_objects(&objs);
     render_frame(fb, objs, n, &light);
 }
