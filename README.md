@@ -1,25 +1,30 @@
 # PonyCamp demo 2027
 
-A real-time 3D demo for the Tanmatsu badge
-(ESP32-P4, no GPU). It is the invitation to PonyCamp 2027, 12 - 15 August:
-deFEEST in the pony field with tents, a caravan, the campfire, ponies,
-goats, peacocks and an inflatable unicorn. The show follows a song: the
-camp builds up on the beat, flies away in the break and comes back for the
-drop with fireworks.
+A real-time 3D demo for the Tanmatsu badge (ESP32-P4, no GPU). It is the
+invitation to PonyCamp 2027, 12 - 15 August: "The Shy Pony", the story of
+one night in the pony field, in three minutes and one song. A pony alone in
+the dark, deFEEST with a camp fire, and a goat with an appetite for cables.
 
 A deFEEST production by Kloot & Anus.
 
 ## What it shows of the badge
 
-- An own float rasterizer (`src/r3d.c`): Gouraud shading, fog, near
-  clipping, 80x48 tiles over both cores, a 4x4 Bayer dither, particles.
-- The 3D scene renders at 400x240. The PPA scales it to the 800x480 panel,
-  and puts the text and logos on top at full resolution
-  (`port-kit`'s `tpk_display` overlay hook).
-- Music streams from the SD card (IMA ADPCM, 22050 Hz). A song map
-  (`maps/`) gives the bpm and the sections; the timeline is made from it.
+- A renderer made for this chip (`src/stage.c`): both cores, tiles in
+  internal RAM, a triangle in one cache line. Each texel holds two
+  pictures, lit by the lamps and by the fire, so baked light still flickers
+  with the flames.
+- A set with light baked by Blender's Cycles, for the night, the power cut
+  and the morning; water that mirrors it; people and animals on skeletons,
+  with shadows from the fire.
+- The 3D picture is 400x240, or 320x192 in the crowded shots. The PPA scales
+  it to the 800x480 panel, and puts the words and the logo on top at full
+  resolution (`port-kit`'s `tpk_display` overlay hook).
+- Music streams from the SD card (IMA ADPCM).
 
-Build 8 on the badge: 18.3 frames a second, 45 ms a frame on average.
+On the badge: 29 frames a second on average over the whole story.
+
+The first show, with a camp that builds up on the beat, is still inside: it
+plays when the story's files are not on the card.
 
 ## Build
 
@@ -32,7 +37,8 @@ The badge (ESP-IDF 6.0.2, badge-bsp 2.0.3):
 The desktop (SDL2), same C code:
 
     make -C desktop
-    ./desktop/ponycamp            # the show; Esc quits
+    ./desktop/story               # the story; Esc quits
+    ./desktop/ponycamp            # the first show
     ./desktop/ponycamp --bench 600
 
 ## Data
@@ -47,7 +53,12 @@ in `/sd/ponycamp/` on the badge's SD card:
 | `music.wav` | a song as IMA ADPCM WAV, 22050 Hz mono |
 | `music.map` | the song's map, from `maps/` |
 
-Without a song map the show runs its default 60 s timeline.
+The story's files go in `data/story/` and `/sd/ponycamp/story/`: `set.bin`,
+`dark.bin` and `dawn.bin` (`tools/camp/scene.py` and `bake.py` in Blender,
+then `pack.py`), `crew.bin` (`tools/camp/crew.py`), `defeest.ov` and
+`music.wav`.
+
+Without a song map the first show runs its default 60 s timeline.
 
 ## Licences
 

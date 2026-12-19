@@ -1,19 +1,19 @@
 # SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
 # SPDX-License-Identifier: MIT
-"""Packs what bake.py made into data/set.bin for src/campset.c.
+"""Packs what bake.py made into data/set.bin for src/camp.c.
 
     python3 tools/camp/pack.py bake_dir data/story
 
 Writes set.bin, and, once their light is baked, dark.bin (a power cut: only
 the moon) and dawn.bin, at half the resolution. Exposure and colour are settled here, so a change of mood needs no new bake.
 Layout (little endian, everything 64-byte aligned):
-    "PCS1", u32 textures, chunks, cards, bulbs, lanterns
+    "PCS3", u32 textures, chunks, cards, bulbs, lanterns
     per texture: u32 w, h, levels, bits, offset[6]
     per chunk:   u32 vertices' offset, triangles' offset, nv, nt, texture,
                  mode, two_sided; f32 density, sphere[4]
     cards (16 f32 each: render_card_t), bulbs (4 f32), lanterns (3 f32),
     41 x 41 f32: the ground's height, each half metre from -10, -10
-dark.bin, dawn.bin: "PCA1", u32 textures, cards; the textures as above (w 0:
+dark.bin, dawn.bin: "PCA3", u32 textures, cards; the textures as above (w 0:
 take set.bin's; offset 0: no such level); per card its 6 f32 of light
 """
 

@@ -23,12 +23,12 @@
 
 #include "stage.h"
 
-#include "meter.h"
-
-#include "fastmath.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "fastmath.h"
+#include "meter.h"
 
 #ifndef DEMO_W
 #define DEMO_W 400

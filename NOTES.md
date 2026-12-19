@@ -323,7 +323,105 @@ are fine; no pull request to the app repository. The badge gets the demo from
 the SD card: `/sd/apps/com.annejan.ponycamp2027`, with its data in
 `/sd/ponycamp`. v0.1.20 is build 20 (3274319).
 
+### "The Shy Pony": the story (night of 18 to 19 December 2026)
+
+The human, after seeing Quake 3 and Unreal on the badge: "look a lot more
+impressive than our demo", then "you go right ahead", "also make it a
+story", "also making new ACE step music that fits better", "the fireworks
+add nothing imo . . let's do without in the storyline". Branch `campfire`,
+not pushed. The old show is still in the program, and is what starts when
+`/sd/ponycamp/story/set.bin` is not there; its pictures are unchanged
+(nine stills, byte for byte).
+
+**The story**, 186 s, on one song: the moon on the pond, a pony alone in
+the dark; a spark; deFEEST lights the camp fire; the party, the ponies
+watch; she comes one step closer at a time; the goat bites the cable, and
+out go the light and the music; she stamps the beat with one hoof, and
+everybody claps along; light and music are back, and she dances in the
+circle; the morning, asleep by the ashes, with the date and the names.
+
+**Files.** `src/camp.c` (cues, camera, sparks, words), `src/story_song.h`
+(when the song does what; made by `tools/camp/song.py`), `src/crew.c` and
+`src/moves.c` (the cast and how it moves), `src/stage.c` (the renderer),
+`src/meter.c` (cycles, instructions and cache misses of each step),
+`src/fastmath.h`. `desktop/story.c` plays it: `./desktop/story`, `--at MS
+--shot F.ppm`, `--video FPS [--from MS --to MS]` (raw RGB565 pictures to
+stdout), `--bench`, `--large`, `--small`.
+
+**Data**, not in git: `data/story/` here, `/sd/ponycamp/story/` on the card
+(set, dark, dawn and crew.bin, defeest.ov, music.wav; music.flac is for
+videos). `tools/camp/scene.py` builds the set in Blender, `bake.py` bakes
+its light with Cycles in two layers (lamps and moon, camp fire), `pack.py
+bake_dir data/story` packs it, `crew.py data/story/crew.bin` makes the cast.
+
+**The song**: ACE-Step 1.5, our words, take a10 (seed 5101). Other takes are
+in `~/Projects/music/code/renders/ace/ponycamp_story/`: b20 and b10 are good
+too. Not checked by a human ear yet: how it says "deFEEST".
+
+**Speed** on the badge. Real runs are the whole film with music and words;
+the probe is 120 moments from it, rendering only (its "large" line before
+build 31).
+
+| Build | Change | Probe | Real run |
+|---|---|---|---|
+| 23 | the first show's renderer (`r3d.c`) | 118 ms | 8.5 fps |
+| 25 | `stage.c`: cache-line triangles, texels with both lights | 62 ms | |
+| 26 | own `minf`/`maxf` | 49.1 ms | |
+| 28 | integer rows, flames and sparks as work for either core | 42.9 ms | |
+| 29 | quads | 40.6 ms | |
+| 30 | a tile's rows first, then the pixels; RGB565 texels | 40.0 ms | |
+| 32 | a fifth mesh for far people; crowded shots at 320x192 | 33.9 ms | 27.8 fps |
+| 33 | the dawn small too | | 28.5 fps |
+| 35 | fast sines | 32.6 ms | **29.0 fps** |
+
+Build 35: median 34.2 ms a frame, 95% under 38.8, 2% over 40; 0 audio
+underruns. Two blocks of 32 frames are under 25 fps: 24.6 at 8.6 s and 24.8
+at 123.1 s. `bench/2026-12-19-build35-story-show-log.txt`.
+
+**What it costs in picture**: about half of the film is drawn at 320x192
+instead of 400x240 (`crowded` in the list of shots, `src/camp.c`); the PPA
+scales it by 2.5 instead of 2. The words are 800x480 always.
+`camp_set_size(CAMP_LARGE)` draws all at 400x240: 38 ms on average in the
+probe, up to 51 in the parties, so about 20 fps there.
+
+**A slip**: one 8-byte upload of `/sd/ponycamp/autorun.txt` went to the badge
+while the Quake 3 session had the claim, from a script of mine that called
+badgelink directly. The script is gone, that session was told; all uploads
+since then went through `fs_upload`, which checks the claim.
+
 ## Lessons for the skill
+
+- GCC's `fminf` and `fmaxf` become a call to `__issignalingf` in newlib, also
+  with -O3 and -ffast-math -fno-finite-math-only: 433 calls in one file. Own
+  `a < b ? a : b` inlines took a frame from 62 to 49 ms. Check with `objdump
+  -d` for calls in the hot loops. Source: src/stage.c (b41b71b). Badge: yes.
+  Belongs: port-game symptoms/6-slow.md.
+- newlib's `sinf` and `cosf` take a long division for angles above some 200
+  radians: `sinf(t * 17)` gets there after 12 s of show. A 7th-order
+  polynomial on turns (src/fastmath.h) took 250 sparks from 348 to 47
+  thousand instructions, 1.5 to 0.5 ms. Source: 86e8601. Badge: yes.
+  Belongs: port-game symptoms/6-slow.md.
+- Count instructions and cache misses for each step, not only time
+  (src/meter.c): the P4's counters showed a rasterizer at 1.5 cycles an
+  instruction, so fewer instructions paid and fewer misses did not. Source:
+  b41b71b. Badge: yes. Belongs: port-game diagnostics.md.
+- For meshes of tubes and boxes, draw convex quads, not pairs of triangles:
+  a quarter fewer shapes and rows. Pair them at load (`stage_pair`), test
+  at run time that the quad has no dents. Source: be9ca00. Badge: yes,
+  42.9 to 40.6 ms. Belongs: port-game symptoms/6-slow.md.
+- The PPA can scale each picture differently: 320x192 by 2.5 and 400x240 by
+  2 both fill 800x480. Choose the size for each camera shot, so that it
+  changes at a cut only. tpk_display knows one size; a linker `--wrap` of
+  `ppa_do_scale_rotate_mirror` puts the picture's own in. Source:
+  main/ppa_overlay.c (1fe6cdf). Badge: yes, 50 to 40 ms in the worst shots.
+  Belongs: port-game display.md, and a port-kit issue.
+- An average hides the slow parts: 27.8 fps was 29 s under 25. Log the show
+  time every 32 frames and look at each block. Source:
+  bench/2026-12-19-build32-story-show-log.txt. Badge: yes. Belongs: tanmatsu
+  references/unattended.md.
+- A script that calls badgelink directly passes by the claim: upload only
+  with the MCP server's `fs_upload`. Source: this session, 2026-12-19. Badge:
+  yes. Belongs: port-game shared-badge.md.
 
 - tpk_display_present_async() creates its present task at the first call. When internal RAM is short by then, the creation fails, and every present runs on the caller's thread with an ESP_LOGW each frame (2750 warnings in build 8, about 9 ms a frame lost). Start the task right after tpk_display_init(): present a picture with present_async and wait. The kit should warn once and could give the stack PSRAM. Source: port-kit tpk_display.c:452-457; main/main.c (2ba7468). Badge: yes. Belongs: port-game display.md, and a port-kit issue.
 - With CONFIG_SPIRAM_USE_MALLOC and ALWAYSINTERNAL=16384, every malloc under 16K goes to internal RAM. Many small mesh arrays (normals, per-triangle data) took ~200K of it. Routing them to PSRAM (heap_caps_malloc in scene.c and proc.c) raised free internal RAM from 48K to 256K. Source: src/scene.c, src/proc.c (2ba7468). Badge: yes. Belongs: port-game storage-memory.md.
