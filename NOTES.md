@@ -392,7 +392,7 @@ since then went through `fs_upload`, which checks the claim.
 
 ### PIE, the vector instructions (build 37, 2026-12-19): not merged
 
-Tried on a local branch, `pie`, which is not on GitHub; master does not have
+Tried on the branch `pie` (on GitHub since 2026-12-20); master does not have
 its code. The loops over the set's pixels store the texel; when a tile is done,
 `light_up()` (src/light.h) lights it 8 pixels at a time. On the badge the
 vectors give the same pixels as C and take 8.2 cycles a pixel where that C
