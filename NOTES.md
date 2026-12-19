@@ -390,7 +390,41 @@ while the Quake 3 session had the claim, from a script of mine that called
 badgelink directly. The script is gone, that session was told; all uploads
 since then went through `fs_upload`, which checks the claim.
 
+### PIE, the vector instructions (build 37, 2026-12-19): not merged
+
+Tried on a local branch, `pie`, which is not on GitHub; master does not have
+its code. The loops over the set's pixels store the texel; when a tile is done,
+`light_up()` (src/light.h) lights it 8 pixels at a time. On the badge the
+vectors give the same pixels as C and take 8.2 cycles a pixel where that C
+takes 49. The picture as a whole gained 0.1 ms:
+
+| Probe | build 36 | build 37 |
+|---|---|---|
+| as shown | 32.57 ms | 32.44 ms |
+| all at 400x240 | 37.99 ms, worst 51.02 | 37.85 ms, worst 50.97 |
+| core 0: props, ground, cut-outs | 11.14 ms | 9.53 ms |
+| core 0: light, all at once | - | 1.14 ms |
+| core 0: actors | 3.50 ms | 3.76 ms |
+
+The light was a small part of a pixel: the depth test, the texel's place and
+its fetch stay, one pixel at a time. The pass goes over pixels that did not
+need it (actors, sky, tufts), and the tile's 32-bit pixels take twice the
+first cache. So the 400x240 crowded shots stay out of reach this way.
+
 ## Lessons for the skill
+
+- PIE that is 6 times faster than C in a loop of its own can still give
+  nothing: lighting a whole tile afterwards saved 1.6 ms a core in the span
+  loops, cost 1.1 ms itself and 0.3 ms in the actors. Before writing vectors,
+  count the instructions of a pixel that they can replace; a texel fetch
+  cannot be one of them. Source: src/light.h (2356fdd, branch `pie`),
+  bench/2026-12-19-build37-pie-probe-log.txt. Badge: yes, 32.57 to 32.44 ms.
+  Belongs: port-game symptoms/dead-ends.md.
+- PIE code can be checked with the badge in use elsewhere: run the loop from
+  `objdump -d` in a small simulator of its 12 instructions (Python, 60
+  lines) against the C formula. It was right on the badge the first time.
+  Source: this session, 2026-12-19. Badge: yes. Belongs: port-game
+  diagnostics.md, "Test on the host first".
 
 - GCC's `fminf` and `fmaxf` become a call to `__issignalingf` in newlib, also
   with -O3 and -ffast-math -fno-finite-math-only: 433 calls in one file. Own
