@@ -201,7 +201,7 @@ static inline uint16_t blend565(uint16_t d, uint32_t argb, uint32_t a) {  // a 0
 }
 
 void overlay_composite(const uint16_t* scene, const ov_frame_t* f, uint16_t* out) {
-    for (int y = 0; y < OV_H; y++) {
+    for (int y = 0; scene != NULL && y < OV_H; y++) {
         const uint16_t* src = scene + (y * DEMO_H / OV_H) * DEMO_W;
         uint16_t*       dst = out + y * OV_W;
         for (int x = 0; x < OV_W; x++) dst[x] = src[x * DEMO_W / OV_W];

@@ -49,3 +49,6 @@ set_source_files_properties("../src/r3d.c" "../src/stage.c" PROPERTIES COMPILE_O
 if(DEFINED ENV{PONYCAMP_W} AND DEFINED ENV{PONYCAMP_H})
     target_compile_definitions(${COMPONENT_LIB} PRIVATE DEMO_W=$ENV{PONYCAMP_W} DEMO_H=$ENV{PONYCAMP_H})
 endif()
+
+# Pictures of the story's own size: main/ppa_overlay.c
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=ppa_do_scale_rotate_mirror")

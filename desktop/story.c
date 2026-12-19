@@ -67,10 +67,36 @@ static uint16_t   fb[DEMO_W * DEMO_H];
 static uint16_t   panel[OV_W * OV_H];
 static ov_frame_t ov;
 
+// A smaller picture to the size of the others, as the badge's PPA does on its
+// way to the panel
+static void enlarge(void) {
+    static uint16_t small[DEMO_W * DEMO_H];
+    int             w, h;
+    camp_size(fb, &w, &h);
+    if (w == DEMO_W) return;
+    memcpy(small, fb, (size_t)w * h * 2);
+    for (int y = 0; y < OV_H; y++)
+        for (int x = 0; x < OV_W; x++) {
+            const int sx = (2 * x + 1) * w * 128 / OV_W - 128, sy = (2 * y + 1) * h * 128 / OV_H - 128;  // 24.8
+            const int x0 = sx < 0 ? 0 : sx >> 8, y0 = sy < 0 ? 0 : sy >> 8, x1 = x0 + 1 < w ? x0 + 1 : x0, y1 = y0 + 1 < h ? y0 + 1 : y0;
+            const int fx = sx < 0 ? 0 : sx & 255, fy = sy < 0 ? 0 : sy & 255;
+            const int a = small[y0 * w + x0], b = small[y0 * w + x1], c = small[y1 * w + x0], d = small[y1 * w + x1];
+#define MIX(at, n) ((((a >> at & n) * (256 - fx) + (b >> at & n) * fx) * (256 - fy) + ((c >> at & n) * (256 - fx) + (d >> at & n) * fx) * fy + 32768) >> 16)
+            panel[y * OV_W + x] = (uint16_t)(MIX(11, 31) << 11 | MIX(5, 63) << 5 | MIX(0, 31));
+        }
+}
+
 static void picture(uint32_t t) {
+    int w, h;
     ov.count = 0;
     camp_render(fb, t);
     camp_overlay(&ov, t);
+    camp_size(fb, &w, &h);
+    if (w != DEMO_W) {
+        enlarge();
+        overlay_composite(NULL, &ov, panel);
+        return;
+    }
     overlay_composite(fb, &ov, panel);
 }
 
@@ -87,6 +113,8 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--video") == 0 && more) fps = atoi(argv[++i]);
         else if (strcmp(argv[i], "--bench") == 0) bench = 1;
         else if (strcmp(argv[i], "--mute") == 0) mute = 1;
+        else if (strcmp(argv[i], "--small") == 0) camp_set_size(CAMP_SMALL);
+        else if (strcmp(argv[i], "--large") == 0) camp_set_size(CAMP_LARGE);
     }
     // what the story is made of, data/story/...; only the set is a must
     static const char* const names[CAMP_FILES] = {"set.bin", "dark.bin", "dawn.bin", "crew.bin", "defeest.ov"};

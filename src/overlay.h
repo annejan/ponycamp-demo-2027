@@ -72,7 +72,7 @@ ov_image_t* overlay_image_load(const uint8_t* blob, uint32_t size);
 ov_image_t* overlay_text(const text_font_t* font, const char* s, uint32_t colour, int shadow);
 
 // Software path: `scene` (DEMO_W x DEMO_H) scaled to OV_W x OV_H into `out`,
-// then the items over it.
+// then the items over it. scene NULL: over what `out` has.
 void overlay_composite(const uint16_t* scene, const ov_frame_t* f, uint16_t* out);
 
 // The platform hands out memory the PPA can read: 128-byte aligned, in

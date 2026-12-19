@@ -79,8 +79,9 @@ INLINE float maxf(float a, float b) {
 #define ACTOR_TEX (MAX_TEX - 1)
 #define NEAR_Z    0.25f
 #define CARD_FAR  11.0f
-#define HALF_W    (DEMO_W / 2.0f)
-#define HALF_H    (DEMO_H / 2.0f)
+// The picture may be smaller than DEMO_W x DEMO_H (stage_frame_t.w, h)
+#define HALF_W    S.half_w
+#define HALF_H    S.half_h
 #define WATER_KEY 0xF81F
 #define TEX_W     512  // the actors'
 #define TEX_H     256
@@ -177,6 +178,8 @@ static struct {
     const stage_frame_t* f;
     float    R[3][3];  // world to camera
     float    P[3][3];  // the same, x and y in sixteenths of a pixel at 1 m
+    int      w, h;  // of this picture
+    float    half_w, half_h;
     float    kx, ky;   // a point is in sight when |x| < kx * z
     float    nx, ny;   // a sphere of radius r: kx * z + nx * r
     float    most_night, most_fire;  // of an actor: together 30 sixteenths, so that no field overflows
@@ -339,8 +342,8 @@ INLINE int reach(int x0, int x1, int y0, int y1, int* tx0, int* tx1, int* ty0, i
     int a = (x0 + 7) >> 4, b = ((x1 + 7) >> 4) - 1, c = (y0 + 7) >> 4, d = ((y1 + 7) >> 4) - 1;
     if (a < 0) a = 0;
     if (c < 0) c = 0;
-    if (b > DEMO_W - 1) b = DEMO_W - 1;
-    if (d > DEMO_H - 1) d = DEMO_H - 1;
+    if (b > S.w - 1) b = S.w - 1;
+    if (d > S.h - 1) d = S.h - 1;
     if (a > b || c > d) return 0;
     *tx0 = a / TILE_W, *tx1 = b / TILE_W, *ty0 = c / TILE_H, *ty1 = d / TILE_H;
     return 1;
@@ -912,7 +915,7 @@ static void place_sparks(const render_particle_t* p, int n) {
         const int   x = (int)(HALF_W + c[0] * s), y = (int)(HALF_H - c[1] * s);
         int         r = (int)(p->size * s);
         r             = r < 1 ? 1 : r > 64 ? 64 : r;
-        if (x + r < 0 || x - r >= DEMO_W || y + r < 0 || y - r >= DEMO_H) continue;
+        if (x + r < 0 || x - r >= S.w || y + r < 0 || y - r >= S.h) continue;
         spark[nsparks].x = (int16_t)x, spark[nsparks].y = (int16_t)y, spark[nsparks].r = (int16_t)r;
         spark[nsparks].cr = (uint8_t)(p->colour >> 11), spark[nsparks].cg = (uint8_t)((p->colour >> 5) & 63), spark[nsparks].cb = (uint8_t)(p->colour & 31);
         spark[nsparks].strength = p->strength, spark[nsparks].iw = (int32_t)(DEPTH / c[2]);
@@ -976,8 +979,8 @@ static HOT int rows_of(const int16_t* px, const int16_t* py, int quad, int tx0, 
     end = (end + 7) >> 4;
     if (y < ty0) y = ty0;
     if (end > ty0 + TILE_H) end = ty0 + TILE_H;
-    if (end > DEMO_H) end = DEMO_H;
-    const int width = DEMO_W - tx0 < TILE_W ? DEMO_W - tx0 : TILE_W, first = y - ty0, left = tx0 << 16;
+    if (end > S.h) end = S.h;
+    const int width = S.w - tx0 < TILE_W ? S.w - tx0 : TILE_W, first = y - ty0, left = tx0 << 16;
     edge_t    l = {0, 0}, r = {0, 0};
     int       il = 0, ir = 0, l_end = y, r_end = y;  // where the edges go to, and up to which row
     while (y < end) {
@@ -1270,7 +1273,11 @@ static HOT void draw_tiles(core_t* k) {
         const int tile = __atomic_fetch_add(&S.next_tile, 1, __ATOMIC_RELAXED);
         if (tile >= TILES) break;
         const int      tx = tile % TILES_X, ty = tile / TILES_X, tx0 = tx * TILE_W, ty0 = ty * TILE_H;
-        const int      tw = DEMO_W - tx0 < TILE_W ? DEMO_W - tx0 : TILE_W, th = DEMO_H - ty0 < TILE_H ? DEMO_H - ty0 : TILE_H;
+        const int      tw = S.w - tx0 < TILE_W ? S.w - tx0 : TILE_W, th = S.h - ty0 < TILE_H ? S.h - ty0 : TILE_H;
+        if (tw <= 0 || th <= 0) {
+            memset(S.top[tile], 255, TILE_W);
+            continue;
+        }
         memset(k->depth, 0, TILE_W * TILE_H * 4);
         memset(k->mask, 0, TILE_W * TILE_H);
         meter_lap(M_CLEAR);
@@ -1331,7 +1338,7 @@ static HOT void draw_tiles(core_t* k) {
         if (S.f->glow != NULL) draw_glow(k, S.f->glow, tx0, ty0, tw, th);
         draw_sparks(k, tx0, ty0, tw, th);
         meter_lap(M_SPARKS);
-        for (int y = 0; y < th; y++) memcpy(S.fb + (ty0 + y) * DEMO_W + tx0, k->colour + y * TILE_W, (size_t)tw * 2);
+        for (int y = 0; y < th; y++) memcpy(S.fb + (ty0 + y) * S.w + tx0, k->colour + y * TILE_W, (size_t)tw * 2);
         meter_lap(M_COPY);
     }
 }
@@ -1343,8 +1350,8 @@ static int     shore_y0;
 
 static void find_shore(void) {
     static int16_t top[DEMO_W];
-    shore_y0 = DEMO_H;
-    for (int x = 0; x < DEMO_W; x++) {
+    shore_y0 = S.h;
+    for (int x = 0; x < S.w; x++) {
         top[x] = -1;
         for (int ty = 0; ty < TILES_Y && top[x] < 0; ty++) {
             const uint8_t t = S.top[ty * TILES_X + x / TILE_W][x % TILE_W];
@@ -1353,9 +1360,9 @@ static void find_shore(void) {
         if (top[x] >= 0 && top[x] < shore_y0) shore_y0 = top[x];
     }
     // a post or a reed before the shore hides it: the highest of the neighbours
-    for (int x = 0; x < DEMO_W; x++) {
-        int best = DEMO_H;
-        for (int i = x - 9 < 0 ? 0 : x - 9; i <= x + 9 && i < DEMO_W; i++)
+    for (int x = 0; x < S.w; x++) {
+        int best = S.h;
+        for (int i = x - 9 < 0 ? 0 : x - 9; i <= x + 9 && i < S.w; i++)
             if (top[i] >= 0 && top[i] < best) best = top[i];
         shore[x] = (int16_t)best;
     }
@@ -1367,9 +1374,9 @@ static HOT void mirror(int xa, int xb) {
     const float    t    = S.f->set->t;
     uint32_t       last = 0x0882;  // the night sky, where nothing is known
     uint16_t       line[DEMO_W / 2];
-    for (int y = shore_y0; y < DEMO_H; y++) {
-        uint16_t*   out  = S.fb + y * DEMO_W;
-        const float near = (float)(y - shore_y0 + 4) / (float)(DEMO_H - shore_y0 + 4);  // 0 far, 1 at our feet
+    for (int y = shore_y0; y < S.h; y++) {
+        uint16_t*   out  = S.fb + y * S.w;
+        const float near = (float)(y - shore_y0 + 4) / (float)(S.h - shore_y0 + 4);  // 0 far, 1 at our feet
         // the ripples: rows of waves, closer together far away
         const float ph   = 5.0f / (near + 0.05f);
         const float wave = sinf(ph * 2.1f + t * 2.3f) + 0.6f * sinf(ph * 3.7f - t * 1.7f);
@@ -1384,8 +1391,8 @@ static HOT void mirror(int xa, int xb) {
             int       sy = 2 * edge_y - 1 - y + dy, sx = x + ((amp * wave_table[(a >> 16) & 255] + 32768) >> 16);
             sy = sy > edge_y - 1 ? edge_y - 1 : sy;
             sy = sy < 0 ? 0 : sy;
-            sx = sx < 0 ? 0 : sx >= DEMO_W ? DEMO_W - 1 : sx;
-            uint32_t c = S.fb[sy * DEMO_W + sx];
+            sx = sx < 0 ? 0 : sx >= S.w ? S.w - 1 : sx;
+            uint32_t c = S.fb[sy * S.w + sx];
             if (c == WATER_KEY || (S.near[sy >> 1][sx >> 4] >> ((sx >> 1) & 7) & 1)) c = last;
             last             = c;
             const uint32_t s = (((c | c << 16) & 0x07E0F81Fu) * k >> 5 & 0x07E0F81Fu);
@@ -1410,7 +1417,7 @@ static void phase_tiles_1(void) {
 }
 static void phase_mirror_1(void) {
     meter_lap(M_NONE);
-    mirror(DEMO_W / 2, DEMO_W);
+    mirror(S.w / 2, S.w);
     meter_lap(M_MIRROR);
 }
 
@@ -1430,6 +1437,8 @@ static void lights(float ka, float kb, float dark) {  // in the dots: steps fine
 void stage_draw(uint16_t* fb, const stage_frame_t* f) {
     if (!S.ready) return;
     S.fb = fb, S.f = f;
+    S.w = f->w > 0 && f->w < DEMO_W ? f->w : DEMO_W, S.h = f->h > 0 && f->h < DEMO_H ? f->h : DEMO_H;
+    S.half_w = S.w / 2.0f, S.half_h = S.h / 2.0f;
     const float sy = sinf(f->cam.yaw), cy = cosf(f->cam.yaw), sp = sinf(f->cam.pitch), cp = cosf(f->cam.pitch);
     const float R[3][3] = {{cy, 0, -sy}, {-sp * sy, cp, -sp * cy}, {cp * sy, sp, cp * cy}};
     memcpy(S.R, R, sizeof(R));
@@ -1520,7 +1529,7 @@ void stage_draw(uint16_t* fb, const stage_frame_t* f) {
     if (S.water) {
         find_shore();
         if (S.start) S.start(phase_mirror_1);
-        mirror(0, DEMO_W / 2);
+        mirror(0, S.w / 2);
         meter_lap(M_MIRROR);
         if (S.start) S.join();
         else phase_mirror_1();

@@ -23,5 +23,10 @@ void     camp_set_clock(uint64_t (*now_us)(void));
 uint32_t camp_setup_us(void);
 uint32_t    camp_length_ms(void);
 int         camp_dark_done(uint32_t t_ms);
+// Draws into fb, which has room for DEMO_W x DEMO_H. The crowded shots are
+// drawn smaller, to keep the pace: camp_size() is for who shows the picture.
 void        camp_render(uint16_t* fb, uint32_t t_ms);
+void        camp_size(const uint16_t* fb, int* w, int* h);
+enum { CAMP_AS_PLANNED, CAMP_LARGE, CAMP_SMALL };
+void        camp_set_size(int which);  // for measurements
 void        camp_overlay(struct ov_frame_s* f, uint32_t t_ms);

@@ -580,69 +580,97 @@ static void others(float t, float b) {
 typedef struct {
     float t, pos0[3], at0[3], pos1[3], at1[3];
     int   focal;  // 512: 90 degrees across; more is closer
+    int   crowded;  // drawn smaller
 } shot_t;
 static const shot_t shots[] = {
     // the moon, down to the pond and somebody alone
-    {0, {1.9f, 0.55f, -7.6f}, {3.3f, 5.6f, 3.0f}, {1.6f, 0.50f, -7.5f}, {-1.2f, 0.85f, -2.6f}, 560},
-    {T_VERSE, {0.6f, 0.42f, -7.2f}, {-2.5f, 0.85f, -4.6f}, {-0.9f, 0.47f, -6.8f}, {-2.7f, 0.80f, -4.7f}, 600},
-    {T_VERSE + 7.8f, {-1.65f, 0.95f, -3.9f}, {-2.9f, 0.75f, -4.9f}, {-1.85f, 0.85f, -3.95f}, {-2.75f, 0.80f, -4.6f}, 620},
+    {0, {1.9f, 0.55f, -7.6f}, {3.3f, 5.6f, 3.0f}, {1.6f, 0.50f, -7.5f}, {-1.2f, 0.85f, -2.6f}, 560, 0},
+    {T_VERSE, {0.6f, 0.42f, -7.2f}, {-2.5f, 0.85f, -4.6f}, {-0.9f, 0.47f, -6.8f}, {-2.7f, 0.80f, -4.7f}, 600, 0},
+    {T_VERSE + 7.8f, {-1.65f, 0.95f, -3.9f}, {-2.9f, 0.75f, -4.9f}, {-1.85f, 0.85f, -3.95f}, {-2.75f, 0.80f, -4.6f}, 620, 0},
     // over her back: a light down there
-    {T_SPARK - 2.6f, {-3.9f, 1.45f, -7.0f}, {-0.6f, 0.75f, -0.5f}, {-3.8f, 1.40f, -6.8f}, {-0.5f, 0.75f, 0.0f}, 620},
-    {T_SPARK + 1.6f, {-1.75f, 1.0f, -3.75f}, {-2.8f, 0.95f, -4.75f}, {-1.85f, 1.0f, -3.85f}, {-2.75f, 0.98f, -4.6f}, 660},
-    {T_SPARK + 4.6f, {1.5f, 0.75f, -1.7f}, {-0.5f, 0.50f, -0.1f}, {1.2f, 0.70f, -1.5f}, {-0.4f, 0.55f, -0.1f}, 620},
+    {T_SPARK - 2.6f, {-3.9f, 1.45f, -7.0f}, {-0.6f, 0.75f, -0.5f}, {-3.8f, 1.40f, -6.8f}, {-0.5f, 0.75f, 0.0f}, 620, 0},
+    {T_SPARK + 1.6f, {-1.75f, 1.0f, -3.75f}, {-2.8f, 0.95f, -4.75f}, {-1.85f, 1.0f, -3.85f}, {-2.75f, 0.98f, -4.6f}, 660, 0},
+    {T_SPARK + 4.6f, {1.5f, 0.75f, -1.7f}, {-0.5f, 0.50f, -0.1f}, {1.2f, 0.70f, -1.5f}, {-0.4f, 0.55f, -0.1f}, 620, 0},
     // deFEEST is back
-    {T_GATHER - 0.2f, {2.6f, 1.2f, -3.4f}, {-1.0f, 1.0f, 2.0f}, {1.5f, 1.15f, -3.7f}, {-0.4f, 1.0f, 1.2f}, 560},
-    {T_GATHER + 5.2f, {0.55f, 0.55f, -0.75f}, {-1.2f, 1.35f, 1.4f}, {0.45f, 0.60f, -0.85f}, {0.9f, 1.40f, 1.4f}, 540},
-    {T_FIRE - 2.2f, {0.5f, 0.9f, -4.3f}, {0.0f, 0.95f, 0.0f}, {0.4f, 1.0f, -3.9f}, {0.0f, 1.15f, 0.0f}, 560},
+    {T_GATHER - 0.2f, {2.6f, 1.2f, -3.4f}, {-1.0f, 1.0f, 2.0f}, {1.5f, 1.15f, -3.7f}, {-0.4f, 1.0f, 1.2f}, 560, 0},
+    {T_GATHER + 5.2f, {0.55f, 0.55f, -0.75f}, {-1.2f, 1.35f, 1.4f}, {0.45f, 0.60f, -0.85f}, {0.9f, 1.40f, 1.4f}, 540, 0},
+    {T_FIRE - 2.2f, {0.5f, 0.9f, -4.3f}, {0.0f, 0.95f, 0.0f}, {0.4f, 1.0f, -3.9f}, {0.0f, 1.15f, 0.0f}, 560, 0},
     // the party
-    {T_FIRE + BAR * 1.5f, {2.9f, 0.42f, -7.3f}, {0.2f, 1.2f, 0.5f}, {0.4f, 0.55f, -6.4f}, {0.0f, 1.2f, 0.5f}, 580},
-    {T_FIRE + BAR * 4, {-0.6f, 1.2f, -3.0f}, {-0.9f, 1.1f, 1.5f}, {0.9f, 1.2f, -2.9f}, {0.5f, 1.1f, 1.5f}, 560},
-    {T_FIRE + BAR * 6, {0.6f, 1.0f, -0.85f}, {1.9f, 1.15f, 1.6f}, {0.55f, 1.0f, -0.75f}, {2.4f, 1.15f, 0.1f}, 560},
-    {T_DROP, {0.2f, 0.75f, -4.4f}, {0.0f, 1.2f, 0.3f}, {-0.2f, 0.65f, -4.0f}, {0.0f, 1.25f, 0.3f}, 560},
-    {T_DROP + BAR * 1.5f, {-0.3f, 1.05f, -0.9f}, {-1.9f, 1.15f, 0.6f}, {0.1f, 1.05f, -0.95f}, {-1.0f, 1.2f, 1.9f}, 560},
-    {T_DROP + BAR * 3, {4.6f, 1.5f, -4.6f}, {6.4f, 1.0f, -2.2f}, {4.1f, 1.4f, -4.4f}, {6.3f, 1.0f, -2.2f}, 600},
-    {T_DROP + BAR * 4.5f, {3.2f, 3.6f, -4.6f}, {-0.3f, 0.8f, 0.4f}, {0.2f, 3.3f, -5.6f}, {-0.2f, 0.9f, 0.4f}, 560},
+    {T_FIRE + BAR * 1.5f, {2.9f, 0.42f, -7.3f}, {0.2f, 1.2f, 0.5f}, {0.4f, 0.55f, -6.4f}, {0.0f, 1.2f, 0.5f}, 580, 0},
+    {T_FIRE + BAR * 4, {-0.6f, 1.2f, -3.0f}, {-0.9f, 1.1f, 1.5f}, {0.9f, 1.2f, -2.9f}, {0.5f, 1.1f, 1.5f}, 560, 0},
+    {T_FIRE + BAR * 6, {0.6f, 1.0f, -0.85f}, {1.9f, 1.15f, 1.6f}, {0.55f, 1.0f, -0.75f}, {2.4f, 1.15f, 0.1f}, 560, 0},
+    {T_DROP, {0.2f, 0.75f, -4.4f}, {0.0f, 1.2f, 0.3f}, {-0.2f, 0.65f, -4.0f}, {0.0f, 1.25f, 0.3f}, 560, 0},
+    {T_DROP + BAR * 1.5f, {-0.3f, 1.05f, -0.9f}, {-1.9f, 1.15f, 0.6f}, {0.1f, 1.05f, -0.95f}, {-1.0f, 1.2f, 1.9f}, 560, 0},
+    {T_DROP + BAR * 3, {4.6f, 1.5f, -4.6f}, {6.4f, 1.0f, -2.2f}, {4.1f, 1.4f, -4.4f}, {6.3f, 1.0f, -2.2f}, 600, 0},
+    {T_DROP + BAR * 4.5f, {3.2f, 3.6f, -4.6f}, {-0.3f, 0.8f, 0.4f}, {0.2f, 3.3f, -5.6f}, {-0.2f, 0.9f, 0.4f}, 560, 0},
     // closer, one step at a time
-    {T_CREEP - 0.3f, {-1.9f, 0.75f, -4.4f}, {-3.1f, 0.75f, -4.5f}, {-1.95f, 0.75f, -3.6f}, {-3.2f, 0.80f, -3.9f}, 560},
-    {T_CREEP + 2.9f, {-4.7f, 1.45f, -5.2f}, {-1.9f, 0.85f, -1.6f}, {-4.6f, 1.4f, -4.9f}, {-1.8f, 0.9f, -1.5f}, 600},
-    {T_PEA, {1.9f, 1.25f, -0.9f}, {3.6f, 1.35f, 1.0f}, {2.1f, 1.2f, -0.55f}, {3.5f, 1.45f, 1.0f}, 600},
-    {T_PEA + 2.0f, {-2.45f, 0.95f, -2.15f}, {-3.3f, 0.95f, -3.05f}, {-2.55f, 0.97f, -2.2f}, {-3.25f, 0.97f, -2.95f}, 600},
+    {T_CREEP - 0.3f, {-1.9f, 0.75f, -4.4f}, {-3.1f, 0.75f, -4.5f}, {-1.95f, 0.75f, -3.6f}, {-3.2f, 0.80f, -3.9f}, 560, 0},
+    {T_CREEP + 2.9f, {-4.7f, 1.45f, -5.2f}, {-1.9f, 0.85f, -1.6f}, {-4.6f, 1.4f, -4.9f}, {-1.8f, 0.9f, -1.5f}, 600, 0},
+    {T_PEA, {1.9f, 1.25f, -0.9f}, {3.6f, 1.35f, 1.0f}, {2.1f, 1.2f, -0.55f}, {3.5f, 1.45f, 1.0f}, 600, 0},
+    {T_PEA + 2.0f, {-2.45f, 0.95f, -2.15f}, {-3.3f, 0.95f, -3.05f}, {-2.55f, 0.97f, -2.2f}, {-3.25f, 0.97f, -2.95f}, 600, 0},
     // the goat
-    {T_GOAT, {2.75f, 0.75f, -3.9f}, {4.4f, 0.50f, -2.5f}, {3.15f, 0.62f, -3.35f}, {4.4f, 0.48f, -2.55f}, 600},
-    {T_GOAT + 3.9f, {-0.2f, 0.9f, -3.9f}, {0.1f, 1.2f, 0.4f}, {0.2f, 0.9f, -3.7f}, {0.1f, 1.2f, 0.4f}, 560},
-    {T_GOAT + 5.7f, {3.65f, 0.42f, -2.15f}, {4.4f, 0.50f, -2.65f}, {3.75f, 0.42f, -2.2f}, {4.4f, 0.50f, -2.65f}, 620},
-    {T_CUT - 0.05f, {2.9f, 0.75f, -4.6f}, {4.3f, 0.85f, -2.9f}, {2.95f, 0.75f, -4.5f}, {4.3f, 0.75f, -2.9f}, 540},
-    {T_CUT + 1.0f, {0.3f, 1.5f, -4.9f}, {0.0f, 1.1f, 0.5f}, {0.25f, 1.5f, -4.7f}, {0.0f, 1.1f, 0.5f}, 560},
-    {T_VOICE + 0.1f, {0.5f, 1.15f, -0.9f}, {-0.6f, 1.25f, 1.9f}, {0.5f, 1.15f, -0.8f}, {0.9f, 1.25f, 1.9f}, 560},
-    {T_STOMP - 3.1f, {0.75f, 0.62f, -3.55f}, {-2.7f, 0.85f, -2.75f}, {0.35f, 0.70f, -3.45f}, {-1.9f, 0.88f, -2.6f}, 540},
+    {T_GOAT, {2.75f, 0.75f, -3.9f}, {4.4f, 0.50f, -2.5f}, {3.15f, 0.62f, -3.35f}, {4.4f, 0.48f, -2.55f}, 600, 0},
+    {T_GOAT + 3.9f, {-0.2f, 0.9f, -3.9f}, {0.1f, 1.2f, 0.4f}, {0.2f, 0.9f, -3.7f}, {0.1f, 1.2f, 0.4f}, 560, 0},
+    {T_GOAT + 5.7f, {3.65f, 0.42f, -2.15f}, {4.4f, 0.50f, -2.65f}, {3.75f, 0.42f, -2.2f}, {4.4f, 0.50f, -2.65f}, 620, 0},
+    {T_CUT - 0.05f, {2.9f, 0.75f, -4.6f}, {4.3f, 0.85f, -2.9f}, {2.95f, 0.75f, -4.5f}, {4.3f, 0.75f, -2.9f}, 540, 0},
+    {T_CUT + 1.0f, {0.3f, 1.5f, -4.9f}, {0.0f, 1.1f, 0.5f}, {0.25f, 1.5f, -4.7f}, {0.0f, 1.1f, 0.5f}, 560, 0},
+    {T_VOICE + 0.1f, {0.5f, 1.15f, -0.9f}, {-0.6f, 1.25f, 1.9f}, {0.5f, 1.15f, -0.8f}, {0.9f, 1.25f, 1.9f}, 560, 0},
+    {T_STOMP - 3.1f, {0.75f, 0.62f, -3.55f}, {-2.7f, 0.85f, -2.75f}, {0.35f, 0.70f, -3.45f}, {-1.9f, 0.88f, -2.6f}, 540, 0},
     // one hoof on the ground
-    {T_STOMP, {-0.75f, 0.22f, -1.45f}, {-1.4f, 0.32f, -2.4f}, {-0.72f, 0.24f, -1.40f}, {-1.4f, 0.42f, -2.4f}, 560},
-    {T_STOMP + BAR * 2, {-2.4f, 1.35f, -4.3f}, {-0.5f, 0.9f, -0.3f}, {-2.1f, 1.3f, -4.2f}, {-0.4f, 0.95f, -0.2f}, 600},
-    {T_STOMP + BAR * 4, {-0.2f, 0.9f, -0.95f}, {-1.45f, 0.95f, -2.6f}, {-0.35f, 0.95f, -1.15f}, {-1.45f, 0.98f, -2.55f}, 560},
-    {T_STOMP + BAR * 6, {1.6f, 0.7f, -3.5f}, {-0.6f, 0.95f, -0.5f}, {0.9f, 0.8f, -4.0f}, {-0.4f, 1.0f, -0.3f}, 560},
-    {T_STOMP + BAR * 8, {0.3f, 0.85f, -1.0f}, {-1.6f, 1.2f, 1.2f}, {0.3f, 0.85f, -1.0f}, {1.5f, 1.2f, 1.5f}, 540},
-    {T_STOMP + BAR * 9.5f, {0.6f, 0.9f, -4.4f}, {-0.5f, 1.0f, -0.6f}, {0.3f, 0.8f, -4.1f}, {-0.5f, 1.0f, -0.6f}, 560},
+    {T_STOMP, {-0.75f, 0.22f, -1.45f}, {-1.4f, 0.32f, -2.4f}, {-0.72f, 0.24f, -1.40f}, {-1.4f, 0.42f, -2.4f}, 560, 0},
+    {T_STOMP + BAR * 2, {-2.4f, 1.35f, -4.3f}, {-0.5f, 0.9f, -0.3f}, {-2.1f, 1.3f, -4.2f}, {-0.4f, 0.95f, -0.2f}, 600, 0},
+    {T_STOMP + BAR * 4, {-0.2f, 0.9f, -0.95f}, {-1.45f, 0.95f, -2.6f}, {-0.35f, 0.95f, -1.15f}, {-1.45f, 0.98f, -2.55f}, 560, 0},
+    {T_STOMP + BAR * 6, {1.6f, 0.7f, -3.5f}, {-0.6f, 0.95f, -0.5f}, {0.9f, 0.8f, -4.0f}, {-0.4f, 1.0f, -0.3f}, 560, 0},
+    {T_STOMP + BAR * 8, {0.3f, 0.85f, -1.0f}, {-1.6f, 1.2f, 1.2f}, {0.3f, 0.85f, -1.0f}, {1.5f, 1.2f, 1.5f}, 540, 0},
+    {T_STOMP + BAR * 9.5f, {0.6f, 0.9f, -4.4f}, {-0.5f, 1.0f, -0.6f}, {0.3f, 0.8f, -4.1f}, {-0.5f, 1.0f, -0.6f}, 560, 0},
     // everything back, and more of it
-    {T_BACK, {1.4f, 0.9f, -4.6f}, {-0.1f, 1.1f, 0.2f}, {0.2f, 1.1f, -4.3f}, {-0.1f, 1.15f, 0.2f}, 540},
-    {T_BACK + BAR * 2, {0.35f, 0.95f, -3.2f}, {-0.45f, 0.95f, -1.6f}, {0.6f, 0.95f, -3.0f}, {-0.45f, 0.95f, -1.6f}, 560},
-    {T_BACK + BAR * 4, {-3.0f, 1.1f, 2.3f}, {0.3f, 1.0f, -0.6f}, {-1.5f, 1.15f, 3.0f}, {0.1f, 1.0f, -0.8f}, 560},
-    {T_BACK + BAR * 6, {1.3f, 1.0f, -0.6f}, {0.6f, 1.1f, 1.9f}, {1.0f, 1.0f, -0.9f}, {-0.9f, 1.1f, 1.7f}, 560},
-    {T_DROP2, {2.8f, 0.45f, -7.2f}, {0.0f, 1.3f, 0.5f}, {1.4f, 0.8f, -6.6f}, {0.0f, 1.3f, 0.5f}, 580},
-    {T_DROP2 + BAR * 1.8f, {2.2f, 1.2f, -0.6f}, {3.5f, 1.35f, 1.0f}, {2.0f, 1.2f, -0.4f}, {3.5f, 1.4f, 1.0f}, 600},
-    {T_DROP2 + BAR * 3, {-1.7f, 0.8f, -3.4f}, {-0.3f, 0.95f, -1.2f}, {-1.2f, 0.75f, -3.6f}, {-0.3f, 1.0f, -1.2f}, 560},
-    {T_DROP2 + BAR * 4.8f, {0.9f, 0.8f, -3.9f}, {2.2f, 0.75f, -2.0f}, {0.6f, 0.8f, -3.8f}, {1.9f, 0.8f, -2.0f}, 560},
-    {T_DROP2 + BAR * 6.2f, {-1.9f, 0.9f, -3.0f}, {-0.6f, 1.15f, 0.5f}, {1.2f, 1.0f, -3.3f}, {0.2f, 1.15f, 0.5f}, 550},
-    {T_DROP2 + BAR * 8, {0.6f, 1.1f, -3.4f}, {0.0f, 1.3f, 0.3f}, {0.9f, 3.9f, -7.4f}, {0.0f, 1.0f, 0.3f}, 560},
+    {T_BACK, {1.4f, 0.9f, -4.6f}, {-0.1f, 1.1f, 0.2f}, {0.2f, 1.1f, -4.3f}, {-0.1f, 1.15f, 0.2f}, 540, 0},
+    {T_BACK + BAR * 2, {0.35f, 0.95f, -3.2f}, {-0.45f, 0.95f, -1.6f}, {0.6f, 0.95f, -3.0f}, {-0.45f, 0.95f, -1.6f}, 560, 0},
+    {T_BACK + BAR * 4, {-3.0f, 1.1f, 2.3f}, {0.3f, 1.0f, -0.6f}, {-1.5f, 1.15f, 3.0f}, {0.1f, 1.0f, -0.8f}, 560, 0},
+    {T_BACK + BAR * 6, {1.3f, 1.0f, -0.6f}, {0.6f, 1.1f, 1.9f}, {1.0f, 1.0f, -0.9f}, {-0.9f, 1.1f, 1.7f}, 560, 0},
+    {T_DROP2, {2.8f, 0.45f, -7.2f}, {0.0f, 1.3f, 0.5f}, {1.4f, 0.8f, -6.6f}, {0.0f, 1.3f, 0.5f}, 580, 0},
+    {T_DROP2 + BAR * 1.8f, {2.2f, 1.2f, -0.6f}, {3.5f, 1.35f, 1.0f}, {2.0f, 1.2f, -0.4f}, {3.5f, 1.4f, 1.0f}, 600, 0},
+    {T_DROP2 + BAR * 3, {-1.7f, 0.8f, -3.4f}, {-0.3f, 0.95f, -1.2f}, {-1.2f, 0.75f, -3.6f}, {-0.3f, 1.0f, -1.2f}, 560, 0},
+    {T_DROP2 + BAR * 4.8f, {0.9f, 0.8f, -3.9f}, {2.2f, 0.75f, -2.0f}, {0.6f, 0.8f, -3.8f}, {1.9f, 0.8f, -2.0f}, 560, 0},
+    {T_DROP2 + BAR * 6.2f, {-1.9f, 0.9f, -3.0f}, {-0.6f, 1.15f, 0.5f}, {1.2f, 1.0f, -3.3f}, {0.2f, 1.15f, 0.5f}, 550, 0},
+    {T_DROP2 + BAR * 8, {0.6f, 1.1f, -3.4f}, {0.0f, 1.3f, 0.3f}, {0.9f, 3.9f, -7.4f}, {0.0f, 1.0f, 0.3f}, 560, 0},
     // the embers
-    {T_OUTRO, {0.7f, 0.85f, -3.7f}, {-0.3f, 0.75f, -0.8f}, {0.5f, 0.95f, -4.3f}, {-0.2f, 0.85f, -0.5f}, 560},
+    {T_OUTRO, {0.7f, 0.85f, -3.7f}, {-0.3f, 0.75f, -0.8f}, {0.5f, 0.95f, -4.3f}, {-0.2f, 0.85f, -0.5f}, 560, 0},
     // the morning
-    {T_DAWN, {1.7f, 0.42f, -7.3f}, {-0.2f, 1.1f, 0.0f}, {1.0f, 0.60f, -6.9f}, {-0.2f, 1.1f, 0.0f}, 580},
-    {T_DAWN + 7, {0.55f, 0.75f, -3.1f}, {-0.9f, 0.35f, -1.4f}, {0.35f, 0.65f, -2.9f}, {-0.8f, 0.38f, -1.5f}, 600},
-    {T_DAWN + 13, {2.8f, 1.8f, -5.4f}, {-0.3f, 0.9f, 0.0f}, {1.8f, 3.4f, -7.6f}, {-0.1f, 1.6f, 1.0f}, 560},
+    {T_DAWN, {1.7f, 0.42f, -7.3f}, {-0.2f, 1.1f, 0.0f}, {1.0f, 0.60f, -6.9f}, {-0.2f, 1.1f, 0.0f}, 580, 0},
+    {T_DAWN + 7, {0.55f, 0.75f, -3.1f}, {-0.9f, 0.35f, -1.4f}, {0.35f, 0.65f, -2.9f}, {-0.8f, 0.38f, -1.5f}, 600, 0},
+    {T_DAWN + 13, {2.8f, 1.8f, -5.4f}, {-0.3f, 0.9f, 0.0f}, {1.8f, 3.4f, -7.6f}, {-0.1f, 1.6f, 1.0f}, 560, 0},
 };
 #define SHOTS ((int)(sizeof(shots) / sizeof(shots[0])))
 
-static int camera(float t, float pos[3], float at[3]) {
+// The sizes: 2 and 2.5 times to the panel. The words are always 800x480.
+#define SMALL_W 320
+#define SMALL_H 192
+static int size_rule;
+static struct {
+    const uint16_t* fb;
+    int             w, h;
+} sizes[4];  // of the last pictures
+static int nsizes;
+
+void camp_set_size(int which) {
+    size_rule = which;
+}
+void camp_size(const uint16_t* fb, int* w, int* h) {
+    *w = DEMO_W, *h = DEMO_H;
+    for (int i = 0; i < 4; i++)
+        if (sizes[i].fb == fb && sizes[i].w > 0) *w = sizes[i].w, *h = sizes[i].h;
+}
+static void choose_size(const uint16_t* fb, int crowded, int* w, int* h) {
+    const int small = size_rule == CAMP_SMALL || (size_rule == CAMP_AS_PLANNED && crowded);
+    int       i     = 0;
+    while (i < 4 && sizes[i].fb != fb) i++;
+    if (i == 4) i = nsizes++ & 3;
+    *w = sizes[i].w = small ? SMALL_W : DEMO_W, *h = sizes[i].h = small ? SMALL_H : DEMO_H;
+    sizes[i].fb = fb;
+}
+
+static const shot_t* camera(float t, float pos[3], float at[3]) {
     int k = 0;
     while (k < SHOTS - 1 && t >= shots[k + 1].t) k++;
     const float end = k < SHOTS - 1 ? shots[k + 1].t : T_END;
@@ -652,7 +680,7 @@ static int camera(float t, float pos[3], float at[3]) {
         pos[i] = mixf(shots[k].pos0[i], shots[k].pos1[i], u);
         at[i]  = mixf(shots[k].at0[i], shots[k].at1[i], u);
     }
-    return shots[k].focal;
+    return &shots[k];
 }
 
 static void state(float t) {
@@ -752,7 +780,7 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
     const float thud = t >= T_STOMP && t < T_HUSH ? expf(-(N.b - beat) * 5.0f) : 0;
 
     float     pos[3], at[3];
-    const int focal = camera(t, pos, at);
+    const shot_t* shot = camera(t, pos, at);
     pos[1] = maxf(pos[1] + ground(pos[0], pos[2]) * 0.5f, ground(pos[0], pos[2]) + 0.16f);
 #ifndef ESP_PLATFORM
     const char* look = getenv("CAMP_LOOK");  // x,y,z,x,y,z: a camera by hand
@@ -760,7 +788,7 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
 #endif
     memcpy(N.eye, pos, sizeof(N.eye));
     const float  dx = at[0] - pos[0], dy = at[1] - pos[1] - 0.012f * thud, dz = at[2] - pos[2];
-    const stage_cam_t cam = {.pos = {pos[0], pos[1], pos[2]}, .yaw = atan2f(dx, dz), .pitch = atan2f(dy, sqrtf(dx * dx + dz * dz)), .focal = focal / 512.0f};
+    const stage_cam_t cam = {.pos = {pos[0], pos[1], pos[2]}, .yaw = atan2f(dx, dz), .pitch = atan2f(dy, sqrtf(dx * dx + dz * dz)), .focal = shot->focal / 512.0f};
 
     // The fire breathes: slow and quick flicker, and a push on the beat
     const float heat  = 1.0f + 0.10f * kick;
@@ -804,6 +832,7 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
     };
     for (int k = 0; k < 3; k++) f.light.sun[k] = dir[C.now][k] * sun[C.now] * N.fade;
     setup_us = clock_us != NULL ? (uint32_t)(clock_us() - t0) : 0;
+    choose_size(fb, shot->crowded, &f.w, &f.h);
     stage_draw(fb, &f);
 }
 

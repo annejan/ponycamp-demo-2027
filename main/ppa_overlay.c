@@ -12,6 +12,9 @@
 
 #include "ppa_overlay.h"
 
+#include "camp.h"
+#include "demo.h"
+
 #include <string.h>
 
 #include "driver/ppa.h"
@@ -204,4 +207,18 @@ void ppa_overlay_take_stats(uint32_t* us, uint32_t* items, uint32_t* failed) {
     *failed     = failures;
     busy_us     = 0;
     items_drawn = 0;
+}
+
+// The story draws its crowded shots smaller (camp_size). tpk_display scales
+// every picture by what the first needed, so the linker sends its PPA calls
+// here (--wrap, main/CMakeLists.txt) and the picture's own size goes in.
+esp_err_t __real_ppa_do_scale_rotate_mirror(ppa_client_handle_t client, const ppa_srm_oper_config_t* config);
+esp_err_t __wrap_ppa_do_scale_rotate_mirror(ppa_client_handle_t client, const ppa_srm_oper_config_t* config) {
+    int w, h;
+    camp_size(config->in.buffer, &w, &h);
+    if (client == srm_client || w == DEMO_W) return __real_ppa_do_scale_rotate_mirror(client, config);
+    ppa_srm_oper_config_t c = *config;
+    c.in.pic_w = c.in.block_w = (uint32_t)w, c.in.pic_h = c.in.block_h = (uint32_t)h;
+    c.scale_x *= (float)DEMO_W / (float)w, c.scale_y *= (float)DEMO_H / (float)h;
+    return __real_ppa_do_scale_rotate_mirror(client, &c);
 }

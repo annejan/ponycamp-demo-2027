@@ -459,10 +459,13 @@ static void probe(uint16_t* pic, unsigned start_s) {
         {RENDER_DEBUG_NO_PIXEL, 1, "no pixel work"},
         {0, 0, "one core"},
     };
-    const unsigned nruns = story ? 1 : sizeof(runs) / sizeof(runs[0]);
+    // the story: as it will be, and all of it in either size
+    const unsigned nruns = story ? 3 : sizeof(runs) / sizeof(runs[0]);
     for (unsigned r = 0; r < nruns; r++) {
-        render_set_debug(runs[r].flags);
-        render_set_worker(runs[r].two ? worker_start : NULL, runs[r].two ? worker_join : NULL);
+        const char* name = story ? (const char* const[]){"as shown", "large", "small"}[r] : runs[r].name;
+        camp_set_size(story ? (int)r : CAMP_AS_PLANNED);
+        render_set_debug(story ? 0 : runs[r].flags);
+        render_set_worker(story || runs[r].two ? worker_start : NULL, story || runs[r].two ? worker_join : NULL);
         meter_deep = story;
         meter_reset();
         uint64_t total = 0, scene = 0, sky = 0, b0 = 0, b1 = 0, pixels = 0, tris = 0, rs[2][9] = {{0}};
@@ -500,7 +503,7 @@ static void probe(uint16_t* pic, unsigned start_s) {
         ESP_LOGI(TAG,
                  "PROBE %-14s render %.2f ms (worst %.2f): sky %.2f, scene %.2f (left %.2f, right %.2f); "
                  "%llu pixels, %llu triangles a frame",
-                 runs[r].name, total / 1000.0f / n, worst / 1000.0f, sky / 1000.0f / n, scene / 1000.0f / n,
+                 name, total / 1000.0f / n, worst / 1000.0f, sky / 1000.0f / n, scene / 1000.0f / n,
                  b0 / 1000.0f / n, b1 / 1000.0f / n, (unsigned long long)(pixels / n),
                  (unsigned long long)(tris / n));
         for (int c = 0; c < 2; c++)
@@ -519,6 +522,7 @@ static void probe(uint16_t* pic, unsigned start_s) {
         if (story) probe_meter(n);
         tpk_sdlog_flush();
     }
+    camp_set_size(CAMP_AS_PLANNED);
     render_set_debug(0);
     render_set_worker(worker_start, worker_join);
 }
