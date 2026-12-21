@@ -584,3 +584,19 @@ first cache. So the 400x240 crowded shots stay out of reach this way.
 - The unattended flight's route now starts at the take-off: before, it went
   by the time since the boot, so a slower card load flew another route
   (25.9 against 19.5 ms a picture for the same build).
+
+### The fire's glow (2026-12-21, branch glow)
+
+- What is brighter than 58 (of 63) is gathered into cells of 8x8 while the
+  tile is still in internal RAM; the cells are blurred (a box of 5, twice,
+  each way, in running sums) and the glow is added while the next picture's
+  tiles are copied. One picture late; cells that do not glow are copied as
+  they are, and values under 2 are dropped. `stage_frame_t.bloom` (camp.c
+  sets 1; `CAMP_BLOOM` on the desktop). `--shot` draws the picture 40 ms
+  before as well, so a still has the glow.
+- Probe on the badge, as shown: 32.90 ms without, 34.76 with (worst 40.37
+  and 42.63); large 41.48 → 40.87 vs 38.34 without; small 31.75 vs 29.93.
+- The first try, a pass over the finished picture in PSRAM, cost 3.07 ms and
+  the film fell to 39-43 ms. That build also stalled once in the small probe
+  (cause not found; that pass and its job for core 1 are gone).
+- Not done: the copy with the glow in PIE (about 0.4 ms a core to win).
