@@ -411,6 +411,27 @@ its fetch stay, one pixel at a time. The pass goes over pixels that did not
 need it (actors, sky, tufts), and the tile's 32-bit pixels take twice the
 first cache. So the 400x240 crowded shots stay out of reach this way.
 
+### Shimmer, mist, ripples (2026-12-21, branches shimmer, mist, ripples)
+
+- **Shimmer** (`shimmer()`): the hot air above the fire moves pixels to the
+  side by up to 2.4, between two of them, in rising waves; done in the tile,
+  not before what stands in front of the fire. 0.5 to 2.7 ms a picture when
+  worked out for each pixel, so now for four at a time.
+- **Mist** (`draw_mist()`): the thickness from the depth and the height, by a
+  table for each picture (60 rows, 64 steps of 1/z), the blend in PIE with
+  `stage_mist_test()` at start. Only from T_DAWN. About 2 ms; the glow is
+  off then, which pays for half.
+- **Ripples** (`rings()`): rings in the field's own measure that bend the
+  mirror. The human: "just in the intro and ending it is lame", "the ripple
+  effect elsewhere is dope". So from T_FIRE to T_OUTRO, and in flight.
+- The probe never draws the morning, so it was too kind: measure with
+  `show` and 185 in autorun.txt. Whole film: v0.2.42 36.30 ms, 611 of 5046
+  pictures over 40 ms; with the three effects
+  36.56 ms, 743 of 5013 over 40 ms, 27.2 shown a second, 0 underruns.
+- In flight leave seams alone: the human likes to see how it is made, and
+  would like a guided tour of the effects one day.
+- `story --video 30 --sound F` writes the sounds made by code as well.
+
 ## Lessons for the skill
 
 - PIE that is 6 times faster than C in a loop of its own can still give
