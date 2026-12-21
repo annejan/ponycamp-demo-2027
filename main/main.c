@@ -736,6 +736,8 @@ void app_main(void) {
         const int bad = stage_glow_test();
         if (bad) ESP_LOGW(TAG, "The glow in vector instructions: %d of 16000 pixels differ from C; C draws it", bad);
         else ESP_LOGI(TAG, "The glow in vector instructions: as C, in 16000 pixels");
+        const int off = stage_mist_test();
+        ESP_LOGI(TAG, "The mist in vector instructions: %d of 16000 pixels differ from C%s", off, off ? "; C draws it" : "");
     }
     camp_set_clock(clock_us);
     if (worker_init()) {

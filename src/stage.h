@@ -125,6 +125,8 @@ typedef struct {
     stage_light_t            light;
     float                    bloom;  // 0: none; 1: bright light glows over what is round it
     float                    haze;   // 0: none; 1: the hot air above `glow` bends what is behind it
+    float                    mist;   // 0: none; how thick it lies on the ground, a metre of it
+    float                    mist_rgb[3];  // 0 to 1
     float                    still;  // 0 to 1: the pond is its own dark water, not a mirror (seen from above)
     int                      w, h;  // of the picture, its lines without a gap; 0: DEMO_W x DEMO_H, the most
 } stage_frame_t;
@@ -147,6 +149,7 @@ render_stats_t stage_stats(int core);
 uint32_t       stage_core_us(int core);
 uint32_t       stage_mirror_us(void);
 uint32_t       stage_bloom_us(void);  // of the last picture
+int            stage_mist_test(void);  // as the next
 int            stage_glow_test(void);  // the badge: 0 when the vector glow gives what C gives
 uint32_t       stage_pixels(void);
 uint32_t       stage_triangles(void);

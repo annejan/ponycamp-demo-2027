@@ -88,6 +88,8 @@ INLINE float maxf(float a, float b) {
 #define BLOOM_X   (DEMO_W / 8)
 #define BLOOM_Y   (DEMO_H / 8)
 #define BLOOM_T   58  // brighter than this (of 63) glows
+#define MIST_ROWS 4  // draw_mist() knows it is 4
+#define MIST_TOP  1.5f  // metres
 #define TEX_W     512  // the actors'
 #define TEX_H     256
 #define TEX_LEVELS 3
@@ -196,6 +198,11 @@ static struct {
     int      water;
     volatile int water_y1;
     uint32_t mirror_us, bloom_us;
+    // the mist: how much of it (of 256) lies before a pixel, by its row and
+    // by 1/z in steps of 1/64; and its colour
+    uint8_t  mist[DEMO_H / MIST_ROWS][64];
+    uint16_t mist_c;
+    int8_t   mist_top[DEMO_W / 8];  // its top goes up and down, in pixels
     // the glow: what is bright in each 8x8 cell (gathered from the tiles,
     // in steps of 2), then blurred and turned into what each cell adds
     uint16_t bright[BLOOM_Y][BLOOM_X][3];
@@ -1307,6 +1314,126 @@ static HOT void shimmer(core_t* k, const stage_glow_t* g, float haze, int tx0, i
     }
 }
 
+// Mist is thickest at the ground and gone at MIST_TOP: how much there is
+// under a height, a metre of it at the ground being 1
+INLINE float under(float h) {
+    return h <= 0 ? h : h >= MIST_TOP ? MIST_TOP / 2 : h - h * h * (0.5f / MIST_TOP);
+}
+// ... and before what is z metres away in a direction that climbs `slope`
+// metres each metre: 0 to 1
+INLINE float mist_to(float eye, float slope, float z) {
+    const float h = eye + slope * z, dh = h - eye;
+    const float mean = dh < 0.01f && dh > -0.01f ? maxf(0, 1 - maxf(eye, 0) / MIST_TOP) : (under(h) - under(eye)) / dh;
+    const float d = S.f->mist * z * mean;
+    return d / (0.6f + d);  // near enough to 1 - exp(-d), and cheap
+}
+INLINE float climbs(float y) {  // the camera does not roll: the same in all of a row
+    return S.R[2][1] + S.R[1][1] * (HALF_H - y) * (1.0f / (S.f->cam.focal * HALF_W));
+}
+static HOT void mist_table(int from, int to) {
+    for (int r = from; r < to; r++) {
+        const float slope = climbs((r + 0.5f) * MIST_ROWS);
+        for (int i = 0; i < 64; i++) S.mist[r][i] = (uint8_t)(255 * mist_to(S.f->cam.pos[1], slope, 64.0f / (i + 1.6f)));
+    }
+}
+// 8 pixels and how much mist each has (0 to 32), in C and in vector
+// instructions; stage_mist_test() compares the two
+typedef struct {
+    uint16_t f[8];
+    uint16_t s[12];  // in the order the assembly reads them
+} __attribute__((aligned(16))) mist8_t;
+static void mist8_init(mist8_t* m, uint32_t c) {
+    const uint16_t s[12] = {1, 0x7E0, 1, 31, (uint16_t)(c >> 11), (uint16_t)((c >> 5) & 63), (uint16_t)(c & 31), 64, 0xF800, 0x7E0, 1, WATER_KEY};
+    memcpy(m->s, s, sizeof(s));
+}
+INLINE void mist8_c(uint16_t* p, const mist8_t* m) {
+    const uint32_t c = (uint32_t)m->s[4] << 11 | (uint32_t)m->s[5] << 5 | m->s[6];
+    for (int i = 0; i < 8; i++)
+        if (p[i] != WATER_KEY) p[i] = mix565(p[i], c, m->f[i]);
+}
+#if defined(__riscv) && defined(ESP_PLATFORM)
+// See glow8_p. Red comes out as 31 x 32 at most: times 64 it is in its place,
+// green is there already, and the masks drop what is below the point
+#define NEXT "esp.vldbc.16.ip q6, %[s], 2\n"
+#define SAR(n) "li %[sar], " #n "\n esp.movx.w.sar %[sar]\n"
+INLINE void mist8_p(uint16_t* p, const mist8_t* m) {
+    const uint16_t *f = m->f, *s = m->s;
+    int             sar = 32;
+    __asm__ volatile(
+        "esp.vld.128.ip q0, %[p], 0\n esp.vld.128.ip q1, %[f], 0\n"
+        SAR(11) NEXT "esp.vmul.u16 q3, q0, q6\n"
+        SAR(5) NEXT "esp.andq q4, q0, q6\n" NEXT "esp.vmul.u16 q4, q4, q6\n"
+        NEXT "esp.andq q5, q0, q6\n"
+        SAR(0)
+        // c + (mist - c) f / 32, as c 32 - c f + mist f
+        "esp.vmul.u16 q7, q3, q1\n" NEXT "esp.vmul.u16 q6, q6, q1\n esp.vadd.u16 q3, q3, q3\n esp.vadd.u16 q3, q3, q3\n esp.vadd.u16 q3, q3, q3\n esp.vadd.u16 q3, q3, q3\n esp.vadd.u16 q3, q3, q3\n esp.vadd.u16 q3, q3, q6\n esp.vsub.u16 q3, q3, q7\n"
+        "esp.vmul.u16 q7, q4, q1\n" NEXT "esp.vmul.u16 q6, q6, q1\n esp.vadd.u16 q4, q4, q4\n esp.vadd.u16 q4, q4, q4\n esp.vadd.u16 q4, q4, q4\n esp.vadd.u16 q4, q4, q4\n esp.vadd.u16 q4, q4, q4\n esp.vadd.u16 q4, q4, q6\n esp.vsub.u16 q4, q4, q7\n"
+        "esp.vmul.u16 q7, q5, q1\n" NEXT "esp.vmul.u16 q6, q6, q1\n esp.vadd.u16 q5, q5, q5\n esp.vadd.u16 q5, q5, q5\n esp.vadd.u16 q5, q5, q5\n esp.vadd.u16 q5, q5, q5\n esp.vadd.u16 q5, q5, q5\n esp.vadd.u16 q5, q5, q6\n esp.vsub.u16 q5, q5, q7\n"
+        NEXT "esp.vmul.u16 q3, q3, q6\n" NEXT "esp.andq q3, q3, q6\n"
+        NEXT "esp.andq q4, q4, q6\n esp.orq q3, q3, q4\n"
+        SAR(5) NEXT "esp.vmul.u16 q5, q5, q6\n esp.orq q3, q3, q5\n"
+        // the pond's key stays
+        NEXT "esp.vcmp.eq.u16 q6, q0, q6\n esp.xorq q7, q3, q0\n esp.andq q7, q7, q6\n esp.xorq q3, q3, q7\n"
+        "esp.vst.128.ip q3, %[p], 0\n"
+        : [p] "+cr"(p), [f] "+cr"(f), [s] "+cr"(s), [sar] "+cr"(sar)
+        :
+        : "memory");
+}
+#undef NEXT
+#undef SAR
+static bool mist_pie;  // set by stage_mist_test()
+#define mist8(p, m) (mist_pie ? mist8_p(p, m) : mist8_c(p, m))
+#else
+#define mist8 mist8_c
+#endif
+
+// As stage_glow_test()
+int stage_mist_test(void) {
+    int bad = 0;
+#if defined(__riscv) && defined(ESP_PLATFORM)
+    static uint16_t a[8] __attribute__((aligned(16))), b[8] __attribute__((aligned(16)));
+    mist8_t         m;
+    uint32_t        r = 54321;
+    for (int n = 0; n < 2000; n++) {
+        r = r * 1103515245u + 12345u;
+        mist8_init(&m, n < 8 ? (n & 1 ? 0xFFFF : 0) : r >> 16);
+        for (int i = 0; i < 8; i++) {
+            r = r * 1103515245u + 12345u;
+            a[i] = b[i] = (r >> 13 & 3) == 0 ? WATER_KEY : n & 7 ? (uint16_t)(r >> 16) : 0xFFFF;
+            r = r * 1103515245u + 12345u, m.f[i] = (uint16_t)((r >> 16) % 33);
+        }
+        mist8_c(a, &m), mist8_p(b, &m);
+        for (int i = 0; i < 8; i++) bad += a[i] != b[i];
+    }
+    mist_pie = bad == 0;
+#endif
+    return bad;
+}
+
+static HOT void draw_mist(core_t* k, int tx0, int ty0, int tw, int th) {
+    const int rows = S.h / MIST_ROWS;
+    mist8_t   m;
+    mist8_init(&m, S.mist_c);
+    for (int y = 0; y < th; y++) {
+        uint16_t*      cp = k->colour + y * TILE_W;
+        const int32_t* zp = k->depth + y * TILE_W;
+        uint32_t       dot[4];  // of 64: between two depths, and between two strengths
+        for (int i = 0; i < 4; i++) dot[i] = S.dots[y & 3][i].dk;
+        for (int x = 0; x < tw; x += 8) {
+            const int      r   = (ty0 + y + S.mist_top[(tx0 + x) >> 3]) >> 2;
+            const uint8_t* tab = S.mist[r < 0 ? 0 : r >= rows ? rows - 1 : r];
+            uint32_t       any = 0;
+            for (int i = 0; i < 8; i++) {
+                const uint32_t d = dot[i & 3], b = ((uint32_t)zp[x + i] + (d << 16)) >> 22;
+                const uint32_t f = (tab[b > 63 ? 63 : b] + (d >> 3)) >> 3;
+                m.f[i]           = (uint16_t)f;
+                any |= f;
+            }
+            if (any) mist8(cp + x, &m);
+        }
+    }
+}
+
 static HOT void draw_sparks(core_t* k, int tx0, int ty0, int tw, int th) {
     for (int i = 0; i < nsparks; i++) {
         const int sx = spark[i].x, sy = spark[i].y, r = spark[i].r;
@@ -1650,6 +1777,7 @@ static HOT void draw_tiles(core_t* k) {
             }
         }
         meter_lap(M_AFTER);
+        if (S.f->mist > 0) draw_mist(k, tx0, ty0, tw, th);
         if (S.f->glow != NULL) draw_glow(k, S.f->glow, tx0, ty0, tw, th);
         if (S.f->glow != NULL && S.f->haze > 0) shimmer(k, S.f->glow, S.f->haze, tx0, ty0, tw, th);
         draw_sparks(k, tx0, ty0, tw, th);
@@ -1704,6 +1832,9 @@ static HOT void mirror(int xa, int xb) {
         const int   amp  = (int)((0.4f + 3.0f * near) * 516);  // of 127 to 16.16
         const uint32_t k = (uint32_t)((float)(8 * (225 - (int)(70.0f * near)) / 64) * (1 - S.f->still));  // of 32: looking down into it, it mirrors less
         uint32_t    a = (uint32_t)(int32_t)((ph * 1.3f + t * 1.9f) * (65536 * 256 / 6.2831853f)) + (uint32_t)xa * 133506u;
+        // the mist that lies on the water
+        const float    slope = S.f->mist > 0 ? climbs(y + 0.5f) : 0;
+        const uint32_t veil  = slope < -0.01f ? (uint32_t)(32 * mist_to(S.f->cam.pos[1], slope, minf((S.f->set->pond[1] - S.f->cam.pos[1]) / slope, 40)) + 0.5f) : 0;
         memcpy(line, out + xa, (size_t)(xb - xa) * 2);
         for (int x = xa; x < xb; x++, a += 133506u) {  // 0.05 a pixel
             if (line[x - xa] != WATER_KEY) continue;
@@ -1717,6 +1848,7 @@ static HOT void mirror(int xa, int xb) {
             last             = c;
             const uint32_t s = (((c | c << 16) & 0x07E0F81Fu) * k >> 5 & 0x07E0F81Fu);
             out[x]           = add565((s | s >> 16) & 0xFFFF, 0, 1 + own * 2, 1 + own);
+            if (veil) out[x] = mix565(out[x], S.mist_c, veil);
         }
     }
 }
@@ -1726,6 +1858,7 @@ static HOT void mirror(int xa, int xb) {
 static void phase_setup_1(void) {
     meter_lap(M_NONE);
     const uint64_t t0 = now();
+    if (S.f->mist > 0) mist_table(S.h / MIST_ROWS / 2, S.h / MIST_ROWS);
     core_setup(&S.core[1]);
     S.core[1].us = (uint32_t)(now() - t0);
 }
@@ -1760,6 +1893,14 @@ void stage_draw(uint16_t* fb, const stage_frame_t* f) {
     S.w = f->w > 0 && f->w < DEMO_W ? f->w : DEMO_W, S.h = f->h > 0 && f->h < DEMO_H ? f->h : DEMO_H;
     if (S.w != S.bloom_w) S.bloom_any = false;  // made for another size
     S.half_w = S.w / 2.0f, S.half_h = S.h / 2.0f;
+    if (f->mist > 0) {
+        const float* m = f->mist_rgb;
+        S.mist_c       = (uint16_t)((int)(m[0] * 31) << 11 | (int)(m[1] * 63) << 5 | (int)(m[2] * 31));
+        for (int x = 0; x < S.w / 8; x++) {  // slow swells, that stay where they are when the camera turns
+            const float a = f->cam.yaw + (x * 8 - S.half_w) / (f->cam.focal * HALF_W), t = f->set->t;
+            S.mist_top[x] = (int8_t)lrintf(7 * sinf(a * 5 + t * 0.35f) + 3 * sinf(a * 9 - t * 0.5f));
+        }
+    }
     const float sy = sinf(f->cam.yaw), cy = cosf(f->cam.yaw), sp = sinf(f->cam.pitch), cp = cosf(f->cam.pitch);
     const float R[3][3] = {{cy, 0, -sy}, {-sp * sy, cp, -sp * cy}, {cp * sy, sp, cp * cy}};
     memcpy(S.R, R, sizeof(R));
@@ -1831,6 +1972,7 @@ void stage_draw(uint16_t* fb, const stage_frame_t* f) {
     meter_lap(M_SORT);
     uint64_t t0 = now();
     if (S.start) S.start(phase_setup_1);
+    if (f->mist > 0) mist_table(0, S.h / MIST_ROWS / 2);
     core_setup(&S.core[0]);
     S.core[0].us = (uint32_t)(now() - t0);
     if (S.start) S.join();

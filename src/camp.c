@@ -1024,7 +1024,13 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
     for (int k = 0; k < 3; k++) f.light.sun[k] = dir[C.now][k] * sun[C.now] * N.fade;
     setup_us = clock_us != NULL ? (uint32_t)(clock_us() - t0) : 0;
     f.bloom = 1, f.haze = clampf(N.fire, 0, 1);
+    if (t >= T_DAWN && !fly.on) {  // the morning's mist, that the sun takes away
+        f.bloom = 0;  // nothing is bright enough, and it costs a millisecond
+        f.mist = 0.17f * (1 - 0.65f * smooth(T_DAWN + 5, T_END - 4, t));
+        f.mist_rgb[0] = 0.80f * N.fade, f.mist_rgb[1] = 0.64f * N.fade, f.mist_rgb[2] = 0.68f * N.fade;
+    }
 #ifndef ESP_PLATFORM
+    if (getenv("CAMP_MIST")) f.mist *= (float)atof(getenv("CAMP_MIST"));
     if (getenv("CAMP_HAZE")) f.haze *= (float)atof(getenv("CAMP_HAZE"));
     if (getenv("CAMP_BLOOM")) f.bloom = (float)atof(getenv("CAMP_BLOOM"));
 #endif
