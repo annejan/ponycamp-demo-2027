@@ -146,5 +146,6 @@ render_stats_t stage_stats(int core);
 uint32_t       stage_core_us(int core);
 uint32_t       stage_mirror_us(void);
 uint32_t       stage_bloom_us(void);  // of the last picture
+int            stage_glow_test(void);  // the badge: 0 when the vector glow gives what C gives
 uint32_t       stage_pixels(void);
 uint32_t       stage_triangles(void);

@@ -599,4 +599,9 @@ first cache. So the 400x240 crowded shots stay out of reach this way.
 - The first try, a pass over the finished picture in PSRAM, cost 3.07 ms and
   the film fell to 39-43 ms. That build also stalled once in the small probe
   (cause not found; that pass and its job for core 1 are gone).
-- Not done: the copy with the glow in PIE (about 0.4 ms a core to win).
+- The copy with the glow in PIE (branch pie-glow), 8 pixels at a time;
+  `stage_glow_test()` compares it with C in 16000 random pixels at start
+  (badge: the same), and C draws if one differs. Each part of the glow is
+  now rounded down on its own, in C too (at most one step). Copy a core:
+  1.61 ms without the glow, 2.0-2.1 in C, 1.7 in PIE. As shown 34.40 ms
+  (worst 40.70), large 40.42, small 31.33.

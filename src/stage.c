@@ -1398,16 +1398,114 @@ static bool blur(int cw, int ch, float k) {
     return B.any[0] || B.any[1];
 }
 
+// 8 pixels with their glow: A and B are the glow at the left and the right
+// corner (red, green, blue; in 1/8), and pixel i gets A (8 - i) / 64 +
+// B i / 64, each part rounded down. Below in C, and with the vector
+// instructions (PIE) on the badge; stage_glow_test() compares the two
+typedef struct {
+    uint16_t w0[8], w1[8];  // 8 - i, i
+    uint16_t s[13];         // in the order the assembly reads them
+} __attribute__((aligned(16))) glow8_t;
+
+static void glow8_init(glow8_t* g) {
+    static const uint16_t s[13] = {31, 0x7E0, 1, 0, 0, 0, 0, 0, 0, 31, 63, 2048, 32};
+    for (int i = 0; i < 8; i++) g->w0[i] = (uint16_t)(8 - i), g->w1[i] = (uint16_t)i;
+    memcpy(g->s, s, sizeof(s));
+}
+INLINE void glow8_set(glow8_t* g, const int a[3], const int b[3]) {
+    g->s[3] = (uint16_t)a[0], g->s[4] = (uint16_t)b[0];
+    g->s[5] = (uint16_t)a[1], g->s[6] = (uint16_t)b[1];
+    g->s[7] = (uint16_t)a[2], g->s[8] = (uint16_t)b[2];
+}
+
+INLINE void glow8_c(uint16_t* out, const uint16_t* in, const glow8_t* g) {
+    for (int i = 0; i < 8; i++) {
+        const uint32_t w0 = g->w0[i], w1 = g->w1[i];
+        out[i] = add565(in[i], (g->s[3] * w0 >> 6) + (g->s[4] * w1 >> 6), (g->s[5] * w0 >> 6) + (g->s[6] * w1 >> 6),
+                        (g->s[7] * w0 >> 6) + (g->s[8] * w1 >> 6));
+    }
+}
+
+#if defined(__riscv) && defined(ESP_PLATFORM)
+// q0 to q7 belong to no compiler; addresses in x8 to x15 only; in and out
+// aligned to 16 bytes. vmul.u16 shifts its products down by SAR. Nothing
+// here goes past 16 bits, so it does not matter that this revision of the
+// chip saturates its products
+#define GLOW8_ADD(q)                                                               \
+    "esp.vldbc.16.ip q4, %[p], 2\n esp.vmul.u16 q4, q4, q6\n"                      \
+    "esp.vldbc.16.ip q5, %[p], 2\n esp.vmul.u16 q5, q5, q7\n"                      \
+    "esp.vadd.u16 q4, q4, q5\n esp.vadd.u16 " q ", " q ", q4\n"
+INLINE void glow8_p(uint16_t* out, const uint16_t* in, const glow8_t* g) {
+    const uint16_t* p   = g->w0;
+    int             sar = 0;
+    __asm__ volatile(
+        "esp.vld.128.ip q6, %[p], 16\n esp.vld.128.ip q7, %[p], 16\n"
+        "esp.vld.128.ip q0, %[in], 0\n"
+        "esp.vldbc.16.ip q5, %[p], 2\n esp.andq q1, q0, q5\n"  // blue
+        "esp.vldbc.16.ip q5, %[p], 2\n esp.andq q2, q0, q5\n"  // green, still high
+        "esp.vldbc.16.ip q5, %[p], 2\n"                        // 1
+        "li %[sar], 11\n esp.movx.w.sar %[sar]\n esp.vmul.u16 q3, q0, q5\n"  // red
+        "li %[sar], 5\n esp.movx.w.sar %[sar]\n esp.vmul.u16 q2, q2, q5\n"   // green
+        "li %[sar], 6\n esp.movx.w.sar %[sar]\n"
+        GLOW8_ADD("q3") GLOW8_ADD("q2") GLOW8_ADD("q1")
+        "esp.vldbc.16.ip q5, %[p], 2\n esp.vmin.u16 q1, q1, q5\n esp.vmin.u16 q3, q3, q5\n"
+        "esp.vldbc.16.ip q5, %[p], 2\n esp.vmin.u16 q2, q2, q5\n"
+        "li %[sar], 0\n esp.movx.w.sar %[sar]\n"
+        "esp.vldbc.16.ip q5, %[p], 2\n esp.vmul.u16 q3, q3, q5\n"
+        "esp.vldbc.16.ip q5, %[p], 2\n esp.vmul.u16 q2, q2, q5\n"
+        "esp.orq q1, q1, q2\n esp.orq q1, q1, q3\n"
+        "esp.vst.128.ip q1, %[out], 0\n"
+        : [in] "+cr"(in), [out] "+cr"(out), [p] "+cr"(p), [sar] "+cr"(sar)
+        :
+        : "memory");
+}
+#undef GLOW8_ADD
+static bool glow_pie;  // set by stage_glow_test()
+#define glow8(out, in, g) (glow_pie ? glow8_p(out, in, g) : glow8_c(out, in, g))
+#else
+#define glow8 glow8_c
+#endif
+
+// Random pixels and glows through both: how many pixels differ. The vector
+// version is used only when none does
+int stage_glow_test(void) {
+    int bad = 0;
+#if defined(__riscv) && defined(ESP_PLATFORM)
+    static uint16_t in[8] __attribute__((aligned(16))), a[8] __attribute__((aligned(16))), b[8] __attribute__((aligned(16)));
+    glow8_t         g;
+    glow8_init(&g);
+    uint32_t r = 12345;
+    for (int n = 0; n < 2000; n++) {
+        for (int i = 0; i < 8; i++) r = r * 1103515245u + 12345u, in[i] = (uint16_t)(r >> 16);
+        int ga[3], gb[3];
+        for (int c = 0; c < 3; c++) {
+            const unsigned most = (c == 1 ? 63u : 31u) * 8;
+            r = r * 1103515245u + 12345u, ga[c] = (int)((r >> 16) % (most + 1));
+            r = r * 1103515245u + 12345u, gb[c] = (int)((r >> 16) % (most + 1));
+            if (n < 8) ga[c] = gb[c] = n & 1 ? (int)most : 0;  // the edges
+        }
+        glow8_set(&g, ga, gb);
+        glow8_c(a, in, &g);
+        glow8_p(b, in, &g);
+        for (int i = 0; i < 8; i++) bad += a[i] != b[i];
+    }
+    glow_pie = bad == 0;
+#endif
+    return bad;
+}
+
 // The tile into the picture, with the glow the last picture made added: in
 // cells of 8x8, drawn straight between their corners. Cells that do not glow
-// are copied as they are
+// are copied as they are. Tiles are 80 pixels wide, so a cell never crosses
+// the edge of one
 static HOT void copy_glow(const core_t* k, int tx0, int ty0, int tw, int th) {
+    glow8_t g;
+    glow8_init(&g);
     for (int y = 0; y < th; y++) {
         const int       py = ty0 + y, cy = py >> 3, fy = py & 7;
         const uint16_t* in  = k->colour + y * TILE_W;
         uint16_t*       out = S.fb + py * S.w + tx0;
-        int             x   = 0;
-        while (x < tw) {
+        for (int x = 0; x < tw;) {
             const int cx = (tx0 + x) >> 3;
             if (!S.bloom_on[cy][cx]) {  // a run of cells that do not glow
                 int e = x + 8;
@@ -1418,17 +1516,11 @@ static HOT void copy_glow(const core_t* k, int tx0, int ty0, int tw, int th) {
                 continue;
             }
             const uint8_t *p00 = S.bloom[cy][cx], *p01 = S.bloom[cy][cx + 1], *p10 = S.bloom[cy + 1][cx], *p11 = S.bloom[cy + 1][cx + 1];
-            int            l[3], d[3];  // in 1/64: the left edge, and the step to the right
-            for (int c = 0; c < 3; c++) {
-                l[c]           = (p00[c] * (8 - fy) + p10[c] * fy) * 8;
-                const int r    = (p01[c] * (8 - fy) + p11[c] * fy) * 8;
-                d[c]           = (r - l[c]) >> 3;
-            }
-            const int e = x + 8 < tw ? x + 8 : tw;
-            for (; x < e; x++) {
-                out[x] = add565(in[x], (uint32_t)l[0] >> 6, (uint32_t)l[1] >> 6, (uint32_t)l[2] >> 6);
-                l[0] += d[0], l[1] += d[1], l[2] += d[2];
-            }
+            int            a[3], b[3];
+            for (int c = 0; c < 3; c++) a[c] = p00[c] * (8 - fy) + p10[c] * fy, b[c] = p01[c] * (8 - fy) + p11[c] * fy;
+            glow8_set(&g, a, b);
+            glow8(out + x, in + x, &g);
+            x += 8;
         }
     }
 }

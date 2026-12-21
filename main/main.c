@@ -732,6 +732,11 @@ void app_main(void) {
     meter_start();
     render_set_clock(clock_us);
     stage_set_clock(clock_us);
+    {
+        const int bad = stage_glow_test();
+        if (bad) ESP_LOGW(TAG, "The glow in vector instructions: %d of 16000 pixels differ from C; C draws it", bad);
+        else ESP_LOGI(TAG, "The glow in vector instructions: as C, in 16000 pixels");
+    }
     camp_set_clock(clock_us);
     if (worker_init()) {
         render_set_worker(worker_start, worker_join);
