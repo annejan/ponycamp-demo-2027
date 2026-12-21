@@ -605,3 +605,6 @@ first cache. So the 400x240 crowded shots stay out of reach this way.
   now rounded down on its own, in C too (at most one step). Copy a core:
   1.61 ms without the glow, 2.0-2.1 in C, 1.7 in PIE. As shown 34.40 ms
   (worst 40.70), large 40.42, small 31.33.
+- Purple in the pond (v0.2.41, the human): the glow was added to the
+  water's key colour (0xF81F), so the mirror did not find it. Key pixels are
+  now copied as they are (v0.2.42, branch water-glow).
