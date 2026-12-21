@@ -1023,6 +1023,21 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
     };
     for (int k = 0; k < 3; k++) f.light.sun[k] = dir[C.now][k] * sun[C.now] * N.fade;
     setup_us = clock_us != NULL ? (uint32_t)(clock_us() - t0) : 0;
+    // Rings on the pond: something touches the water now and then, and each
+    // stamp of the hoof sends one over it
+    for (int i = 0; i < 2; i++) {
+        const float n = floorf(t / 2.1f) - i, age = t - n * 2.1f;
+        const float a = sinf(n * 12.9898f) * 43758.5f, b = sinf(n * 78.233f) * 12543.1f;
+        f.ring[f.nrings++] = (stage_ring_t){0.7f + 2.4f * (a - floorf(a) - 0.5f), -4.7f + 1.2f * (b - floorf(b) - 0.5f), 0.05f + age * 0.42f, 0.8f * (1 - age / 4.2f)};
+    }
+    static const float hoof[2] = {PONY_C};
+    if (t >= T_STOMP && !fly.on)
+        for (int i = 0; i < 4; i++) {
+            const float at_beat = beat - i, age = (N.b - at_beat) * 60 / BPM;
+            const float when = t - age;
+            if (when < T_STOMP - 0.05f || when >= T_HUSH) continue;
+            f.ring[f.nrings++] = (stage_ring_t){hoof[0], hoof[1], 0.4f + age * 1.5f, maxf(0, 1 - age * BPM / 60 / 4)};
+        }
     f.bloom = 1, f.haze = clampf(N.fire, 0, 1);
     if (t >= T_DAWN && !fly.on) {  // the morning's mist, that the sun takes away
         f.bloom = 0;  // nothing is bright enough, and it costs a millisecond
@@ -1030,6 +1045,7 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
         f.mist_rgb[0] = 0.80f * N.fade, f.mist_rgb[1] = 0.64f * N.fade, f.mist_rgb[2] = 0.68f * N.fade;
     }
 #ifndef ESP_PLATFORM
+    if (getenv("CAMP_RINGS")) f.nrings = 0;
     if (getenv("CAMP_MIST")) f.mist *= (float)atof(getenv("CAMP_MIST"));
     if (getenv("CAMP_HAZE")) f.haze *= (float)atof(getenv("CAMP_HAZE"));
     if (getenv("CAMP_BLOOM")) f.bloom = (float)atof(getenv("CAMP_BLOOM"));
