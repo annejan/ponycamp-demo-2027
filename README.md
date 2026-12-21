@@ -45,6 +45,9 @@ was. W, A, S, D and the arrows fly and turn, space and C go up and down, E and
 Q look up and down. On the badge a USB mouse or a USB gamepad works too (Start
 lands). Go easy on the pony: she is shy.
 
+The fire crackles, and the animals have their say: all of it made by code on
+the badge (`src/sfx.c`), over the song.
+
 The desktop (SDL2), same C code:
 
     make -C desktop
