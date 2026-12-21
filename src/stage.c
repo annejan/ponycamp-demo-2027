@@ -199,8 +199,10 @@ static struct {
     // the glow: what is bright in each 8x8 cell (gathered from the tiles,
     // in steps of 2), then blurred and turned into what each cell adds
     uint16_t bright[BLOOM_Y][BLOOM_X][3];
-    uint8_t  bloom[BLOOM_Y + 1][BLOOM_X + 1][3];  // one more: the right and the bottom edge
-    uint8_t  bloom_row[BLOOM_Y + 1];               // 0: nothing in this row of cells
+    uint8_t  bloom[BLOOM_Y + 1][BLOOM_X + 1][3];  // at the corners of the cells
+    uint8_t  bloom_on[BLOOM_Y][BLOOM_X];           // 0: no corner of this cell glows
+    bool     bloom_any;
+    int      bloom_w;  // the width it was made for                            // made by the last picture, added by this one
     void (*start)(void (*fn)(void));
     void (*join)(void);
     uint64_t (*clock_us)(void);
@@ -1328,42 +1330,58 @@ static bool blur(int cw, int ch, float k) {
                     a[y][x][c] = (uint16_t)(s / 5);
                 }
     }
-    // in the picture's own units: 31 or 63 is all
-    const float q = k * 0.012f;
-    for (int y = 0; y <= ch; y++) {
-        S.bloom_row[y] = 0;
-        for (int x = 0; x <= cw; x++)
+    // in the picture's own units (31 or 63 is all), at the corners: the mean
+    // of the cells round each. Less than 2 is not seen, and costs the most
+    const float q = k * 0.012f * 0.25f;
+    for (int y = 0; y <= ch; y++)
+        for (int x = 0; x <= cw; x++) {
+            const int y0 = y > 0 ? y - 1 : 0, y1 = y < ch ? y : ch - 1, x0 = x > 0 ? x - 1 : 0, x1 = x < cw ? x : cw - 1;
             for (int c = 0; c < 3; c++) {
-                const int   sx = x < cw ? x : cw - 1, sy = y < ch ? y : ch - 1;
-                const float v  = a[sy][sx][c] * q;
-                const int   o  = v > 31 * (c == 1 ? 2 : 1) ? 31 * (c == 1 ? 2 : 1) : (int)v;
+                const int   most = c == 1 ? 63 : 31;
+                const float v    = (a[y0][x0][c] + a[y0][x1][c] + a[y1][x0][c] + a[y1][x1][c]) * q;
+                const int   o    = v > most ? most : v < 2 ? 0 : (int)v;
                 S.bloom[y][x][c] = (uint8_t)o;
-                S.bloom_row[y] |= (uint8_t)(o != 0);
             }
-        any |= S.bloom_row[y] != 0;
-    }
+        }
+    for (int y = 0; y < ch; y++)
+        for (int x = 0; x < cw; x++) {
+            const uint8_t *p00 = S.bloom[y][x], *p01 = S.bloom[y][x + 1], *p10 = S.bloom[y + 1][x], *p11 = S.bloom[y + 1][x + 1];
+            S.bloom_on[y][x] = (uint8_t)((p00[0] | p00[1] | p00[2] | p01[0] | p01[1] | p01[2] | p10[0] | p10[1] | p10[2] | p11[0] | p11[1] | p11[2]) != 0);
+            any |= S.bloom_on[y][x] != 0;
+        }
     return any;
 }
 
-// The glow over rows y0 to y1 of the picture, drawn straight between the
-// middles of the cells; 8 pixels at a time, none where all four cells are dark
-static HOT void bloom_rows(int y0, int y1) {
-    const int cw = S.w / 8;
-    for (int y = y0; y < y1; y++) {
-        const int cy = y - 4 < 0 ? 0 : (y - 4) >> 3, fy = y - 4 < 0 ? 0 : (y - 4) & 7;
-        if (!S.bloom_row[cy] && !S.bloom_row[cy + 1]) continue;
-        uint16_t* row = S.fb + y * S.w;
-        for (int cx = -1; cx < cw; cx++) {
-            const int      x0 = cx * 8 + 4, a = cx < 0 ? 0 : cx, b = cx + 1 < cw ? cx + 1 : cw - 1;
-            const uint8_t *p00 = S.bloom[cy][a], *p01 = S.bloom[cy][b], *p10 = S.bloom[cy + 1][a], *p11 = S.bloom[cy + 1][b];
-            if (!(p00[0] | p00[1] | p00[2] | p01[0] | p01[1] | p01[2] | p10[0] | p10[1] | p10[2] | p11[0] | p11[1] | p11[2])) continue;
-            int l[3], r[3];  // down the column: in 1/8
-            for (int c = 0; c < 3; c++) l[c] = p00[c] * (8 - fy) + p10[c] * fy, r[c] = p01[c] * (8 - fy) + p11[c] * fy;
-            for (int i = 0; i < 8; i++) {
-                const int x = x0 + i;
-                if (x < 0 || x >= S.w) continue;
-                const uint32_t gr = (uint32_t)(l[0] * (8 - i) + r[0] * i) >> 6, gg = (uint32_t)(l[1] * (8 - i) + r[1] * i) >> 6, gb = (uint32_t)(l[2] * (8 - i) + r[2] * i) >> 6;
-                if (gr | gg | gb) row[x] = add565(row[x], gr, gg, gb);
+// The tile into the picture, with the glow the last picture made added: in
+// cells of 8x8, drawn straight between their corners. Cells that do not glow
+// are copied as they are
+static HOT void copy_glow(const core_t* k, int tx0, int ty0, int tw, int th) {
+    for (int y = 0; y < th; y++) {
+        const int       py = ty0 + y, cy = py >> 3, fy = py & 7;
+        const uint16_t* in  = k->colour + y * TILE_W;
+        uint16_t*       out = S.fb + py * S.w + tx0;
+        int             x   = 0;
+        while (x < tw) {
+            const int cx = (tx0 + x) >> 3;
+            if (!S.bloom_on[cy][cx]) {  // a run of cells that do not glow
+                int e = x + 8;
+                while (e < tw && !S.bloom_on[cy][(tx0 + e) >> 3]) e += 8;
+                if (e > tw) e = tw;
+                memcpy(out + x, in + x, (size_t)(e - x) * 2);
+                x = e;
+                continue;
+            }
+            const uint8_t *p00 = S.bloom[cy][cx], *p01 = S.bloom[cy][cx + 1], *p10 = S.bloom[cy + 1][cx], *p11 = S.bloom[cy + 1][cx + 1];
+            int            l[3], d[3];  // in 1/64: the left edge, and the step to the right
+            for (int c = 0; c < 3; c++) {
+                l[c]           = (p00[c] * (8 - fy) + p10[c] * fy) * 8;
+                const int r    = (p01[c] * (8 - fy) + p11[c] * fy) * 8;
+                d[c]           = (r - l[c]) >> 3;
+            }
+            const int e = x + 8 < tw ? x + 8 : tw;
+            for (; x < e; x++) {
+                out[x] = add565(in[x], (uint32_t)l[0] >> 6, (uint32_t)l[1] >> 6, (uint32_t)l[2] >> 6);
+                l[0] += d[0], l[1] += d[1], l[2] += d[2];
             }
         }
     }
@@ -1443,7 +1461,9 @@ static HOT void draw_tiles(core_t* k) {
         draw_sparks(k, tx0, ty0, tw, th);
         meter_lap(M_SPARKS);
         if (S.f->bloom > 0) gather(k, tx0, ty0, tw, th);
-        for (int y = 0; y < th; y++) memcpy(S.fb + (ty0 + y) * S.w + tx0, k->colour + y * TILE_W, (size_t)tw * 2);
+        if (S.bloom_any) copy_glow(k, tx0, ty0, tw, th);
+        else
+            for (int y = 0; y < th; y++) memcpy(S.fb + (ty0 + y) * S.w + tx0, k->colour + y * TILE_W, (size_t)tw * 2);
         meter_lap(M_COPY);
     }
 }
@@ -1521,9 +1541,6 @@ static void phase_tiles_1(void) {
     draw_tiles(&S.core[1]);
     S.core[1].us += (uint32_t)(now() - t0);
 }
-static void phase_bloom_1(void) {
-    bloom_rows(S.h / 2, S.h);
-}
 static void phase_mirror_1(void) {
     meter_lap(M_NONE);
     mirror(S.w / 2, S.w);
@@ -1547,6 +1564,7 @@ void stage_draw(uint16_t* fb, const stage_frame_t* f) {
     if (!S.ready) return;
     S.fb = fb, S.f = f;
     S.w = f->w > 0 && f->w < DEMO_W ? f->w : DEMO_W, S.h = f->h > 0 && f->h < DEMO_H ? f->h : DEMO_H;
+    if (S.w != S.bloom_w) S.bloom_any = false;  // made for another size
     S.half_w = S.w / 2.0f, S.half_h = S.h / 2.0f;
     const float sy = sinf(f->cam.yaw), cy = cosf(f->cam.yaw), sp = sinf(f->cam.pitch), cp = cosf(f->cam.pitch);
     const float R[3][3] = {{cy, 0, -sy}, {-sp * sy, cp, -sp * cy}, {cp * sy, sp, cp * cy}};
@@ -1645,11 +1663,8 @@ void stage_draw(uint16_t* fb, const stage_frame_t* f) {
     }
     S.mirror_us = (uint32_t)(now() - t0);
     t0          = now();
-    if (f->bloom > 0 && blur(S.w / 8, S.h / 8, f->bloom)) {
-        if (S.start) S.start(phase_bloom_1);
-        bloom_rows(0, S.h / 2);
-        if (S.start) S.join();
-        else phase_bloom_1();
-    }
+    // for the next picture; none after a change of size
+    S.bloom_any = f->bloom > 0 && blur(S.w / 8, S.h / 8, f->bloom);
+    S.bloom_w   = S.w;
     S.bloom_us = (uint32_t)(now() - t0);
 }

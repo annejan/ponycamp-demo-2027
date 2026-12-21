@@ -147,6 +147,7 @@ int main(int argc, char** argv) {
         at = t;
     }
     if (shot != NULL) {
+        if (at >= 40) picture(at - 40);  // the glow is made one picture before it is seen
         picture(at);
         FILE* f = fopen(shot, "wb");
         if (f == NULL) return 1;
