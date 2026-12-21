@@ -1262,6 +1262,51 @@ static HOT void draw_glow(core_t* k, const stage_glow_t* g, int tx0, int ty0, in
     }
 }
 
+// a to b, f of 32
+INLINE uint16_t mix565(uint32_t a, uint32_t b, uint32_t f) {
+    a = (a | a << 16) & 0x07E0F81Fu, b = (b | b << 16) & 0x07E0F81Fu;
+    a = (a * (32 - f) + b * f) >> 5 & 0x07E0F81Fu;
+    return (uint16_t)(a | a >> 16);
+}
+
+// The hot air above the fire: what is behind it wavers from side to side, in
+// waves that rise. A pixel is taken from up to 2 or so beside it, between two
+// of them; not in or from what stands before the fire. Within the tile, so at
+// its edge a wave can be cut short: not seen, it moves
+static HOT void shimmer(core_t* k, const stage_glow_t* g, float haze, int tx0, int ty0, int tw, int th) {
+    float c[3];
+    to_camera(g->pos, c);
+    if (c[2] <= 0.6f) return;
+    const float s = S.f->cam.focal * HALF_W / c[2], t = S.f->set->t;
+    const float low = 0.75f, high = 3.6f, wide = 0.85f;  // metres above the fire, and to each side
+    const float y1 = HALF_H - (c[1] + low * S.R[1][1]) * s, y0 = HALF_H - (c[1] + high * S.R[1][1]) * s, xm = HALF_W + c[0] * s, hw = wide * s;
+    const int   xa = (int)maxf(xm - hw, tx0), xb = (int)minf(xm + hw, tx0 + tw), ya = (int)maxf(y0, ty0), yb = (int)minf(y1, ty0 + th);
+    if (xa >= xb || ya >= yb) return;
+    const float   amp   = haze * minf(0.035f * s, 2.4f);
+    const int32_t front = (int32_t)(DEPTH / (c[2] - 0.15f));
+    uint16_t      line[TILE_W];
+    for (int y = ya; y < yb; y++) {
+        const float     v = (y1 - y) / (y1 - y0), h = low + v * (high - low);  // 0 just over the flames, 1 where it ends
+        const float     w = amp * minf(v * 7, 1) * (1 - v) * (256.0f / 127 / 2);
+        const int       rise = wave_table[(int)((h * 1.9f - t * 1.55f) * 256) & 255];
+        const uint32_t  step = (uint32_t)(int32_t)(1.1f / s * (65536 * 256));  // 1.1 waves a metre across
+        const float     ph   = h * 0.9f - t * 0.97f;
+        uint32_t        a    = (uint32_t)((ph - floorf(ph)) * (65536 * 255.9f)) + step * (uint32_t)(xa - (int)xm);
+        uint16_t*       cp   = k->colour + (y - ty0) * TILE_W;
+        const int32_t*  zp   = k->depth + (y - ty0) * TILE_W;
+        memcpy(line, cp, sizeof(line));
+        for (int x = xa; x < xb; x++, a += step) {
+            const int   o = x - tx0;
+            const float d = (x - xm) / hw;
+            const int   off = (int)(w * (1 - d * d) * (float)(rise + wave_table[(a >> 16) & 255]));  // of 256
+            const int   from = o + (off >> 8);
+            if (off == 0 || from < 0 || from + 1 >= tw || zp[o] > front || zp[from] > front || zp[from + 1] > front) continue;
+            if (line[o] == WATER_KEY || line[from] == WATER_KEY || line[from + 1] == WATER_KEY) continue;
+            cp[o] = mix565(line[from], line[from + 1], (uint32_t)(off & 255) >> 3);
+        }
+    }
+}
+
 static HOT void draw_sparks(core_t* k, int tx0, int ty0, int tw, int th) {
     for (int i = 0; i < nsparks; i++) {
         const int sx = spark[i].x, sy = spark[i].y, r = spark[i].r;
@@ -1606,6 +1651,7 @@ static HOT void draw_tiles(core_t* k) {
         }
         meter_lap(M_AFTER);
         if (S.f->glow != NULL) draw_glow(k, S.f->glow, tx0, ty0, tw, th);
+        if (S.f->glow != NULL && S.f->haze > 0) shimmer(k, S.f->glow, S.f->haze, tx0, ty0, tw, th);
         draw_sparks(k, tx0, ty0, tw, th);
         meter_lap(M_SPARKS);
         if (S.f->bloom > 0) gather(k, tx0, ty0, tw, th);

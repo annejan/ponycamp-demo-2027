@@ -124,6 +124,7 @@ typedef struct {
     int                      nactors;
     stage_light_t            light;
     float                    bloom;  // 0: none; 1: bright light glows over what is round it
+    float                    haze;   // 0: none; 1: the hot air above `glow` bends what is behind it
     float                    still;  // 0 to 1: the pond is its own dark water, not a mirror (seen from above)
     int                      w, h;  // of the picture, its lines without a gap; 0: DEMO_W x DEMO_H, the most
 } stage_frame_t;

@@ -1023,8 +1023,9 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
     };
     for (int k = 0; k < 3; k++) f.light.sun[k] = dir[C.now][k] * sun[C.now] * N.fade;
     setup_us = clock_us != NULL ? (uint32_t)(clock_us() - t0) : 0;
-    f.bloom = 1;
+    f.bloom = 1, f.haze = clampf(N.fire, 0, 1);
 #ifndef ESP_PLATFORM
+    if (getenv("CAMP_HAZE")) f.haze *= (float)atof(getenv("CAMP_HAZE"));
     if (getenv("CAMP_BLOOM")) f.bloom = (float)atof(getenv("CAMP_BLOOM"));
 #endif
     if (fly.on) f.still = smooth(-0.35f, -0.75f, fly.pitch - 0.04f * maxf(0, fly.pos[1] - 1.5f));
