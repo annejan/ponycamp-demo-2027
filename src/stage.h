@@ -123,6 +123,7 @@ typedef struct {
     stage_actor_t* const*    actors;
     int                      nactors;
     stage_light_t            light;
+    float                    bloom;  // 0: none; 1: bright light glows over what is round it
     float                    still;  // 0 to 1: the pond is its own dark water, not a mirror (seen from above)
     int                      w, h;  // of the picture, its lines without a gap; 0: DEMO_W x DEMO_H, the most
 } stage_frame_t;
@@ -144,5 +145,6 @@ void stage_set_worker(void (*start)(void (*fn)(void)), void (*join)(void));
 render_stats_t stage_stats(int core);
 uint32_t       stage_core_us(int core);
 uint32_t       stage_mirror_us(void);
+uint32_t       stage_bloom_us(void);  // of the last picture
 uint32_t       stage_pixels(void);
 uint32_t       stage_triangles(void);

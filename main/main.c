@@ -575,7 +575,7 @@ static void probe(uint16_t* pic, unsigned start_s) {
         meter_deep = story;
         meter_reset();
         uint64_t total = 0, scene = 0, sky = 0, b0 = 0, b1 = 0, pixels = 0, tris = 0, rs[2][9] = {{0}};
-        uint32_t worst = 0;
+        uint32_t worst = 0, glow = 0;
         const int n    = 120;
         uint8_t   times[120];
         for (int i = 0; i < n; i++) {
@@ -602,6 +602,7 @@ static void probe(uint16_t* pic, unsigned start_s) {
                 rs[c][4] += q.raster_us, rs[c][5] += q.part_us, rs[c][6] += q.copy_us, rs[c][7] += q.verts;
                 rs[c][8] += q.tris;
             }
+            if (story) glow += stage_bloom_us();
             pixels += pixels_drawn();
             tris += triangles_drawn();
             if ((i & 15) == 15) vTaskDelay(1);
@@ -612,6 +613,7 @@ static void probe(uint16_t* pic, unsigned start_s) {
                  name, total / 1000.0f / n, worst / 1000.0f, sky / 1000.0f / n, scene / 1000.0f / n,
                  b0 / 1000.0f / n, b1 / 1000.0f / n, (unsigned long long)(pixels / n),
                  (unsigned long long)(tris / n));
+        if (story) ESP_LOGI(TAG, "PROBE   the glow, after the tiles: %.2f ms", glow / 1000.0f / n);
         for (int c = 0; c < 2; c++)
             ESP_LOGI(TAG,
                      "PROBE   core %d: vertices %.2f ms, triangles %.2f, bins %.2f | sky %.2f, raster %.2f, "
