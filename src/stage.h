@@ -113,6 +113,13 @@ typedef struct {
     float focal;       // 1: 90 degrees across
 } stage_cam_t;
 
+// A ring that spreads over the pond
+#define STAGE_RINGS 6
+typedef struct {
+    float x, z, r;  // round where, how far it is
+    float high;     // 0 to 1
+} stage_ring_t;
+
 typedef struct {
     stage_cam_t              cam;
     const stage_set_t*      set;
@@ -127,6 +134,8 @@ typedef struct {
     float                    haze;   // 0: none; 1: the hot air above `glow` bends what is behind it
     float                    mist;   // 0: none; how thick it lies on the ground, a metre of it
     float                    mist_rgb[3];  // 0 to 1
+    stage_ring_t             ring[STAGE_RINGS];
+    int                      nrings;
     float                    still;  // 0 to 1: the pond is its own dark water, not a mirror (seen from above)
     int                      w, h;  // of the picture, its lines without a gap; 0: DEMO_W x DEMO_H, the most
 } stage_frame_t;

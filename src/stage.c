@@ -1815,6 +1815,35 @@ static void find_shore(void) {
     }
 }
 
+// The rings in one row of the pond, for every 4th pixel from xa to xb: how
+// high the water stands (of 64). The row is a straight line over the water
+#define RING_WIDE 0.26f  // metres, to either side
+static HOT bool rings(int8_t* up, int y, int xa, int xb) {
+    const stage_cam_t* cam   = &S.f->cam;
+    const float        slope = climbs(y + 0.5f), one = 1.0f / (cam->focal * HALF_W), v = (HALF_H - y - 0.5f) * one;
+    if (slope > -0.02f) return false;
+    const float z  = (S.f->set->pond[1] - cam->pos[1]) / slope;
+    const float dx = z * S.R[0][0] * one, dz = z * S.R[0][2] * one;  // a pixel to the right
+    const float px = cam->pos[0] + z * (S.R[2][0] + v * S.R[1][0]) + dx * (0.5f - HALF_W), pz = cam->pos[2] + z * (S.R[2][2] + v * S.R[1][2]) + dz * (0.5f - HALF_W);
+    const float dd = dx * dx + dz * dz;
+    bool        any = false;
+    for (int i = 0; i < S.f->nrings; i++) {
+        const stage_ring_t* g  = &S.f->ring[i];
+        const float         ox = px - g->x, oz = pz - g->z, far = g->r + RING_WIDE;
+        const float         m = -(ox * dx + oz * dz) / dd, in = far * far - (ox * ox + oz * oz) + m * m * dd;  // the nearest pixel, and how far to each side
+        if (in <= 0) continue;
+        const float half = sqrtf(in / dd);
+        const int   a = (int)maxf(m - half, xa) & ~3, b = (int)minf(m + half + 1, xb);
+        for (int x = a; x < b; x += 4) {
+            const float wx = ox + dx * x, wz = oz + dz * x, e = (sqrtf(wx * wx + wz * wz) - g->r) * (1 / RING_WIDE);
+            if (e <= -1 || e >= 1) continue;
+            if (!any) memset(up, 0, DEMO_W / 4), any = true;
+            up[x >> 2] = (int8_t)(up[x >> 2] + (int)(g->high * (1 - e * e) * wave_table[(int)(e * 192 + 64) & 255] * 0.25f));  // a crest and a trough before and behind it
+        }
+    }
+    return any;
+}
+
 // Each column mirrors what stands above its far shore, moved by ripples,
 // darker, with a little of the water's own blue
 static HOT void mirror(int xa, int xb) {
@@ -1835,19 +1864,26 @@ static HOT void mirror(int xa, int xb) {
         // the mist that lies on the water
         const float    slope = S.f->mist > 0 ? climbs(y + 0.5f) : 0;
         const uint32_t veil  = slope < -0.01f ? (uint32_t)(32 * mist_to(S.f->cam.pos[1], slope, minf((S.f->set->pond[1] - S.f->cam.pos[1]) / slope, 40)) + 0.5f) : 0;
+        int8_t     up[DEMO_W / 4];
+        const bool ring = S.f->nrings > 0 && rings(up, y, xa, xb);
+        const int  bend = (int)((2 + 12 * near) * 8);
         memcpy(line, out + xa, (size_t)(xb - xa) * 2);
         for (int x = xa; x < xb; x++, a += 133506u) {  // 0.05 a pixel
             if (line[x - xa] != WATER_KEY) continue;
             const int edge_y = shore[x];
             int       sy = 2 * edge_y - 1 - y + dy, sx = x + ((amp * wave_table[(a >> 16) & 255] + 32768) >> 16);
+            const int crest = ring ? up[x >> 2] : 0;
+            sy += crest * bend / 128;
             sy = sy > edge_y - 1 ? edge_y - 1 : sy;
             sy = sy < 0 ? 0 : sy;
             sx = sx < 0 ? 0 : sx >= S.w ? S.w - 1 : sx;
             uint32_t c = S.fb[sy * S.w + sx];
             if (c == WATER_KEY || (S.near[sy >> 1][sx >> 4] >> ((sx >> 1) & 7) & 1)) c = last;
             last             = c;
-            const uint32_t s = (((c | c << 16) & 0x07E0F81Fu) * k >> 5 & 0x07E0F81Fu);
-            out[x]           = add565((s | s >> 16) & 0xFFFF, 0, 1 + own * 2, 1 + own);
+            const uint32_t dim = crest < 0 ? k * (uint32_t)(48 + crest) / 48 : k;  // and the troughs are dark
+            const uint32_t s   = (((c | c << 16) & 0x07E0F81Fu) * dim >> 5 & 0x07E0F81Fu);
+            const uint32_t lit = crest > 0 ? (uint32_t)crest * 5 >> 3 : 0;  // the crest catches the sky
+            out[x]             = add565((s | s >> 16) & 0xFFFF, lit >> 2, 1 + own * 2 + lit, 1 + own + (lit * 5 >> 3));
             if (veil) out[x] = mix565(out[x], S.mist_c, veil);
         }
     }
