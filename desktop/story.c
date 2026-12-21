@@ -3,7 +3,7 @@
 //
 // Desktop build of the story (src/camp.c): the same C code as on the badge.
 //
-//   story [--at MS --shot out.ppm] [--video FPS [--from MS] [--to MS]] [--bench] [--mute]
+//   story [--at MS --shot out.ppm] [--video FPS [--from MS] [--to MS] [--sound out.raw]] [--bench] [--mute]
 //
 // Without an option: a window with the music. --video writes raw RGB565
 // pictures of 800x480 to stdout, for ffmpeg. --bench times every 100 ms of it.
@@ -104,12 +104,13 @@ static void picture(uint32_t t) {
 }
 
 int main(int argc, char** argv) {
-    const char *shot = NULL, *flight = NULL;
+    const char *shot = NULL, *flight = NULL, *sound = NULL;
     uint32_t    at = 0, from = 0, to = 0;
     int         fps = 0, bench = 0, mute = 0;
     for (int i = 1; i < argc; i++) {
         const int more = i + 1 < argc;
-        if (strcmp(argv[i], "--shot") == 0 && more) shot = argv[++i];
+        if (strcmp(argv[i], "--sound") == 0 && more) sound = argv[++i];
+        else if (strcmp(argv[i], "--shot") == 0 && more) shot = argv[++i];
         else if (strcmp(argv[i], "--at") == 0 && more) at = (uint32_t)atoi(argv[++i]);
         else if (strcmp(argv[i], "--from") == 0 && more) from = (uint32_t)atoi(argv[++i]);
         else if (strcmp(argv[i], "--to") == 0 && more) to = (uint32_t)atoi(argv[++i]);
@@ -163,10 +164,27 @@ int main(int argc, char** argv) {
     }
     if (to == 0) to = camp_length_ms();
     if (fps > 0) {
+        // --sound FILE: the sounds that code makes, without the song: raw,
+        // 16 bits, stereo, 44100 Hz, as long as the pictures
+        FILE* wav = sound != NULL ? fopen(sound, "wb") : NULL;
+        if (sound != NULL && wav == NULL) return 1;
+        if (wav != NULL) sfx_init(44100);
+        uint32_t heard = 0;
         for (uint32_t f = 0;; f++) {
             const uint32_t t = from + (uint32_t)((uint64_t)f * 1000 / (unsigned)fps);
-            if (t >= to) return 0;
+            if (t >= to) {
+                if (wav != NULL) fclose(wav);
+                return 0;
+            }
             picture(t);
+            if (wav != NULL) {
+                static int16_t pcm[44100 * 2];
+                const uint32_t end = (uint32_t)((uint64_t)(f + 1) * 44100 / (unsigned)fps), n = end - heard;
+                memset(pcm, 0, n * 4);
+                sfx_mix(pcm, (int)n);
+                fwrite(pcm, 4, n, wav);
+                heard = end;
+            }
             if (fwrite(panel, 1, sizeof(panel), stdout) != sizeof(panel)) return 1;
         }
     }

@@ -1291,6 +1291,7 @@ static HOT void shimmer(core_t* k, const stage_glow_t* g, float haze, int tx0, i
     if (xa >= xb || ya >= yb) return;
     const float   amp   = haze * minf(0.035f * s, 2.4f);
     const int32_t front = (int32_t)(DEPTH / (c[2] - 0.15f));
+    const int32_t dstep = (int32_t)(4096 / hw);
     uint16_t      line[TILE_W];
     for (int y = ya; y < yb; y++) {
         const float     v = (y1 - y) / (y1 - y0), h = low + v * (high - low);  // 0 just over the flames, 1 where it ends
@@ -1301,11 +1302,13 @@ static HOT void shimmer(core_t* k, const stage_glow_t* g, float haze, int tx0, i
         uint32_t        a    = (uint32_t)((ph - floorf(ph)) * (65536 * 255.9f)) + step * (uint32_t)(xa - (int)xm);
         uint16_t*       cp   = k->colour + (y - ty0) * TILE_W;
         const int32_t*  zp   = k->depth + (y - ty0) * TILE_W;
+        const int       wi = (int)(w * 256);
+        if (wi < 24) continue;  // less than a tenth of a pixel
+        int32_t         d  = (int32_t)((xa - xm) / hw * 4096);
         memcpy(line, cp, sizeof(line));
-        for (int x = xa; x < xb; x++, a += step) {
-            const int   o = x - tx0;
-            const float d = (x - xm) / hw;
-            const int   off = (int)(w * (1 - d * d) * (float)(rise + wave_table[(a >> 16) & 255]));  // of 256
+        for (int x = xa; x < xb; x++, a += step, d += dstep) {
+            const int o   = x - tx0;
+            const int off = ((wi * (4096 - (d * d >> 12)) >> 12) * (rise + wave_table[(a >> 16) & 255])) >> 8;  // of 256
             const int   from = o + (off >> 8);
             if (off == 0 || from < 0 || from + 1 >= tw || zp[o] > front || zp[from] > front || zp[from + 1] > front) continue;
             if (line[o] == WATER_KEY || line[from] == WATER_KEY || line[from + 1] == WATER_KEY) continue;
@@ -1423,10 +1426,10 @@ static HOT void draw_mist(core_t* k, int tx0, int ty0, int tw, int th) {
             const int      r   = (ty0 + y + S.mist_top[(tx0 + x) >> 3]) >> 2;
             const uint8_t* tab = S.mist[r < 0 ? 0 : r >= rows ? rows - 1 : r];
             uint32_t       any = 0;
-            for (int i = 0; i < 8; i++) {
+            for (int i = 0; i < 8; i += 2) {  // two pixels at a time: the depth of the first
                 const uint32_t d = dot[i & 3], b = ((uint32_t)zp[x + i] + (d << 16)) >> 22;
                 const uint32_t f = (tab[b > 63 ? 63 : b] + (d >> 3)) >> 3;
-                m.f[i]           = (uint16_t)f;
+                m.f[i] = m.f[i + 1] = (uint16_t)f;
                 any |= f;
             }
             if (any) mist8(cp + x, &m);
