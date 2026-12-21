@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "crew.h"
+#include "sfx.h"
 #include "meter.h"
 #include "moves.h"
 #include "overlay.h"
@@ -398,6 +399,7 @@ static struct {
     float    v[5];                // how fast it goes: it glides
     float    pony[2], pony_yaw, steps, pony_v, wary;  // she keeps her distance
 } fly;
+static float wary_was;  // the pony, a picture ago: for her whinny
 static float film_yaw, film_pitch;  // the last picture's camera
 
 // What stands in the camp, in cells of 25 cm: a bit for each 25 cm up
@@ -458,6 +460,7 @@ int camp_flying(void) {
 void camp_fly(int on) {
     if (on == fly.on) return;
     memset(&fly, 0, sizeof(fly));
+    wary_was = 0;
     if (!on) return;
     if (solid == NULL) solid_init();
     fly.on = 1;
@@ -785,6 +788,42 @@ static const shot_t shots[] = {
     {T_DAWN + 7, {0.55f, 0.75f, -3.1f}, {-0.9f, 0.35f, -1.4f}, {0.35f, 0.65f, -2.9f}, {-0.8f, 0.38f, -1.5f}, 600, 0},
     {T_DAWN + 13, {2.8f, 1.8f, -5.4f}, {-0.3f, 0.9f, 0.0f}, {1.8f, 3.4f, -7.6f}, {-0.1f, 1.6f, 1.0f}, 560, 1},
 };
+// ---- What one hears: the fire always, the animals now and then
+static void  hear(int id, const float at[3], float gain, float delay_s, uint32_t seed, const stage_cam_t* cam) {
+    const float dx = at[0] - cam->pos[0], dy = at[1] - cam->pos[1], dz = at[2] - cam->pos[2], d = sqrtf(dx * dx + dy * dy + dz * dz) + 0.01f;
+    const float right = (dx * cosf(cam->yaw) - dz * sinf(cam->yaw)) / d;  // -1 left, 1 right
+    sfx_play(id, (uint32_t)(delay_s * 1000), gain / (1 + d * d / 6.0f), right * 0.8f, seed);
+}
+// Once a picture, from `was` to `t` seconds of the film
+static void sounds(float was, float t, const stage_cam_t* cam) {
+    static uint32_t rng = 0x9E3779B9u, quiet[3];
+    const float     dt = t - was;
+    if (!(dt > 0) || dt > 0.25f) return;  // a jump, or the first picture: nothing
+    rng ^= (uint32_t)(t * 1000) * 2654435761u;
+    const float fire[3] = {0, 0.4f, 0}, n = 3.5f * N.fire * dt;  // crackles a second, as the fire is high
+    for (float k = n; k > 0; k -= 1) {
+        rng ^= rng << 13, rng ^= rng >> 17, rng ^= rng << 5;
+        if ((float)(rng >> 8) * 5.96e-8f < k) hear(SFX_CRACKLE, fire, 0.55f * minf(N.fire, 1.3f), (float)(rng & 255) / 255 * dt, rng, cam);
+    }
+#define CROSS(cue) (was < (cue) && t >= (cue))
+    const float goat[3] = {2.95f, 0.6f, -3.5f}, hay[3] = {3.42f, 1.2f, 0.85f}, cable[3] = {-0.2f, 0.6f, -3.7f};
+    if (!fly.on) {  // in the film: the peacock at "the peacocks are dancing", the goat at the cable and the zap
+        if (CROSS(T_PEA + 0.6f)) hear(SFX_PEACOCK, hay, 0.9f, 0, 7, cam);
+        if (CROSS(T_GOAT + 0.9f)) hear(SFX_BLEAT, goat, 0.9f, 0, 11, cam);
+        if (CROSS(T_CUT + 0.15f)) hear(SFX_BLEAT, cable, 1.0f, 0, 13, cam);
+        return;
+    }
+    // in the air: the pony when she steps back, the others when one comes near
+    const uint32_t now = (uint32_t)(fly.time * 1000);
+    const float    pony[3] = {fly.pony[0], 1.4f, fly.pony[1]};
+    if (fly.pony_v > 0.5f && wary_was <= 0.5f && now - quiet[0] > 5000) hear(SFX_NEIGH, pony, 1.0f, 0, now, cam), quiet[0] = now;
+    wary_was = fly.pony_v;
+    float foot[3], r, tall;
+    if (crew_body(GOAT, foot, &r, &tall) && hypotf(fly.pos[0] - foot[0], fly.pos[2] - foot[2]) < 2.2f && fly.pos[1] < 2.5f && now - quiet[1] > 7000)
+        foot[1] += 0.6f, hear(SFX_BLEAT, foot, 0.9f, 0.2f, now, cam), quiet[1] = now;
+    if (hypotf(fly.pos[0] - hay[0], fly.pos[2] - hay[2]) < 2.6f && now - quiet[2] > 11000) hear(SFX_PEACOCK, hay, 0.9f, 0.3f, now, cam), quiet[2] = now;
+}
+
 static const shot_t flying = {0, {0}, {0}, {0}, {0}, 530, 1};  // the eye is camp_fly_move()'s
 #define SHOTS ((int)(sizeof(shots) / sizeof(shots[0])))
 
@@ -938,6 +977,9 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
     stage_cam_t cam = {.pos = {pos[0], pos[1], pos[2]}, .yaw = atan2f(dx, dz), .pitch = atan2f(dy, sqrtf(dx * dx + dz * dz)), .focal = shot->focal / 512.0f};
     if (fly.on) cam.yaw = fly.yaw, cam.pitch = fly.pitch;
     else film_yaw = cam.yaw, film_pitch = cam.pitch;
+    static float heard = -1;
+    sounds(heard, t, &cam);
+    heard = t;
 
     // The fire breathes: slow and quick flicker, and a push on the beat
     const float heat  = 1.0f + 0.10f * kick;

@@ -565,3 +565,22 @@ first cache. So the 400x240 crowded shots stay out of reach this way.
 - A free camera in a set made for fixed shots needs a scan from everywhere the
   eye can be, in every direction it can turn, the zenith too. Source: this
   branch. Badge: yes. Belongs: port-game `references/playtest.md`.
+
+### From Nurds & New: tile clear, the launcher's volume, sounds (2026-12-21, branch sfx)
+
+- `draw_tiles()` clears a tile's colours too: a pixel between two triangles
+  kept another tile's old colour (Nurds & New found it). Badge probe: 32.57 to
+  32.90 ms as shown, 37.99 to 38.34 at 400x240.
+- The sound starts at the launcher's volume for the speaker or headphones
+  (`launcher_volume()`, from Nurds & New).
+- `src/sfx.c`: sounds made by code over the music: the fire crackles all
+  through the film, as loud as the fire is high; a peacock at "the peacocks
+  are dancing", the goat at the cable and at the zap. In the flight the pony
+  whinnies when she steps back, the goat bleats and the peacock calls when one
+  comes near. An animal is a sawtooth through two formants, with a pitch that
+  moves, vibrato and a flutter. Badge: 4.6 ms of work for a second of sound
+  in the film, 34 ms while animals call (pitch worked out every 32 samples;
+  every sample cost 42 ms); the flight stayed at 49.7 fps; 0 dropped.
+- The unattended flight's route now starts at the take-off: before, it went
+  by the time since the boot, so a slower card load flew another route
+  (25.9 against 19.5 ms a picture for the same build).

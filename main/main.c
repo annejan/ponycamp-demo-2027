@@ -32,6 +32,7 @@
 #include "demo.h"
 #include "meter.h"
 #include "music.h"
+#include "sfx.h"
 #include "ppa_overlay.h"
 #include "render.h"
 #include "stage.h"
@@ -372,6 +373,7 @@ static void phase_frame(phase_t* p, uint32_t render_us, uint32_t t_ms) {
     if (p->line_n == 16) phase_line(p);
 }
 
+static uint32_t sfx_us, sfx_frames;  // what the sounds cost the audio task
 static void phase_end(phase_t* p) {
     phase_line(p);
     if (p->frames == 0) return;
@@ -396,6 +398,9 @@ static void phase_end(phase_t* p) {
     const uint32_t shown = d.presented - p->display0.presented;
     ESP_LOGI(TAG, "BENCH music: %lu ms played, %lu underruns", (unsigned long)music_ms(),
              (unsigned long)music_underruns());
+    ESP_LOGI(TAG, "BENCH sounds: at most %d at once, %lu dropped; %.0f us a second of sound", sfx_most(), (unsigned long)sfx_dropped(),
+             sfx_frames ? sfx_us * (double)TPK_AUDIO_SAMPLE_RATE / sfx_frames : 0.0);
+    sfx_us = sfx_frames = 0;
     ESP_LOGI(TAG, "BENCH panel: %lu shown = %.1f fps, %lu replaced; overlay %.2f ms a shown frame, %lu items, %lu PPA failures",
              (unsigned long)shown, shown / secs, (unsigned long)(d.replaced - p->display0.replaced),
              shown ? us / 1000.0f / shown : 0.0f, (unsigned long)items, (unsigned long)failed);
@@ -466,8 +471,10 @@ static bool fly_step(uint32_t ms, bool* land) {
         if (bsp_power_set_usb_host_boost_enabled(true) != ESP_OK || badge_hid_init(queue) != ESP_OK) ESP_LOGW(TAG, "No USB mouse or gamepad");
         ESP_LOGI(TAG, "Flying: internal %u free", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     }
-    if (fly_alone) {
-        const float t = ms * 0.001f;
+    if (fly_alone) {  // the same route each run: from the take-off
+        static uint32_t off;
+        if (off == 0) off = ms;
+        const float t = (ms - off) * 0.001f;
         camp_fly_move(ms, 0.3f + 0.7f * sinf(t * 0.37f), 0.5f * sinf(t * 0.23f), 0.6f * sinf(t * 0.51f), 0.55f * sinf(t * 0.19f), 0.2f * cosf(t * 0.6f));
         return true;
     }
@@ -505,6 +512,30 @@ static void     fly_switch(int64_t* start_us) {
     if (audio_on) music_go(camp_flying() ? CAMP_PARTY_FROM : film_ms, CAMP_PARTY_FROM, camp_flying() ? CAMP_PARTY_TO : 0);
     *start_us = esp_timer_get_time() - (camp_flying() ? 0 : (int64_t)film_ms * 1000);
     ESP_LOGI(TAG, "%s at %lu ms of the film", camp_flying() ? "Takes off" : "Lands", (unsigned long)film_ms);
+}
+
+// The audio callback: the music, and the sounds over it
+static void music_and_sounds(int16_t* samples, int frames) {
+    music_fill(samples, frames);
+    const int64_t t0 = esp_timer_get_time();
+    sfx_mix(samples, frames);
+    sfx_us += (uint32_t)(esp_timer_get_time() - t0), sfx_frames += (uint32_t)frames;
+}
+
+// The volume the launcher has, for the speaker or for headphones; 75 when it
+// was never set (its own settings: nvs, "system")
+static int launcher_volume(void) {
+    bool         phones = false;
+    nvs_handle_t h;
+    uint8_t      v = 75;
+    bsp_input_read_action(BSP_INPUT_ACTION_TYPE_AUDIO_JACK, &phones);
+    if (nvs_open("system", NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u8(h, phones ? "hp.volume" : "speaker.volume", &v);
+        nvs_close(h);
+    }
+    if (v > 100) v = 100;
+    ESP_LOGI(TAG, "Volume %u, as the launcher has it for the %s", v, phones ? "headphones" : "speaker");
+    return v;
 }
 
 // What src/meter.h booked over n frames, a frame
@@ -736,13 +767,14 @@ void app_main(void) {
         }
         ESP_LOGI(TAG, "Show: %lu ms", (unsigned long)demo_length_ms());
     }
+    if (story && sfx_init(TPK_AUDIO_SAMPLE_RATE) != 0) ESP_LOGW(TAG, "No sounds over the music: no memory");
     if (have_card && music_open(story ? STORY_DIR "/music.wav" : DATA_DIR "/music.wav", TPK_AUDIO_SAMPLE_RATE)) {
         while (music_pump()) {
         }
         if (xTaskCreatePinnedToCore(music_task, "music", 4096, NULL, 4, NULL, 0) == pdPASS &&
-            tpk_audio_start(music_fill) == ESP_OK) {
+            tpk_audio_start(music_and_sounds) == ESP_OK) {
             audio_on = true;
-            tpk_audio_set_volume(50);  // the badge's default; an unattended run turns it down below
+            tpk_audio_set_volume(launcher_volume());  // an unattended run turns it down below
         }
         ESP_LOGI(TAG, "Music: %lu ms a loop, %s", (unsigned long)music_length_ms(), audio_on ? "playing" : "no audio");
     } else {

@@ -17,6 +17,7 @@
 #include "camp.h"
 #include "demo.h"
 #include "music.h"
+#include "sfx.h"
 #include "overlay.h"
 #include "meter.h"
 #include "stage.h"
@@ -39,6 +40,7 @@ static uint8_t* read_file(const char* path, size_t* size) {
 static void audio_cb(void* ud, Uint8* stream, int len) {
     (void)ud;
     music_fill((int16_t*)stream, len / 4);
+    sfx_mix((int16_t*)stream, len / 4);
 }
 static void* music_reader(void* arg) {
     (void)arg;
@@ -196,6 +198,7 @@ int main(int argc, char** argv) {
     SDL_Renderer* ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_PRESENTVSYNC);
     SDL_Texture*  tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, OV_W, OV_H);
     int           music = 0;
+    sfx_init(44100);
     if (!mute && music_open("data/story/music.wav", 44100)) {
         while (music_pump()) {
         }

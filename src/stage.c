@@ -1286,6 +1286,7 @@ static HOT void draw_tiles(core_t* k) {
         }
         memset(k->depth, 0, TILE_W * TILE_H * 4);
         memset(k->mask, 0, TILE_W * TILE_H);
+        memset(k->colour, 0, TILE_W * TILE_H * sizeof(k->colour[0]));  // a pixel between two triangles showed another tile's old colour (Nurds & New)
         meter_lap(M_CLEAR);
         for (int c = 0; c < CORES; c++) {
             const shade_t* s = S.core[c].shades;

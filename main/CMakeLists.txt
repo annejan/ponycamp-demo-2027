@@ -15,6 +15,7 @@ idf_component_register(
 		"../src/overlay.c"
 		"../src/music.c"
 		"../src/camp.c"
+		"../src/sfx.c"
 		"../src/crew.c"
 		"../src/moves.c"
 		"ppa_overlay.c"
