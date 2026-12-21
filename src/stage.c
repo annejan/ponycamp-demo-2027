@@ -1309,47 +1309,93 @@ static HOT void gather(core_t* k, int tx0, int ty0, int tw, int th) {
         }
 }
 
-// The cells blurred, twice a box of 5: how much each adds. False: nothing glows
-static bool blur(int cw, int ch, float k) {
-    static uint16_t a[BLOOM_Y][BLOOM_X][3], t[BLOOM_Y][BLOOM_X][3];
-    bool            any = false;
-    for (int pass = 0; pass < 2; pass++) {
-        uint16_t(*from)[BLOOM_X][3] = pass ? a : S.bright;
-        for (int y = 0; y < ch; y++)  // across
-            for (int x = 0; x < cw; x++)
-                for (int c = 0; c < 3; c++) {
-                    uint32_t s = 0;
-                    for (int i = -2; i <= 2; i++) s += from[y][x + i < 0 ? 0 : x + i >= cw ? cw - 1 : x + i][c];
-                    t[y][x][c] = (uint16_t)(s / 5);
-                }
-        for (int y = 0; y < ch; y++)  // down
-            for (int x = 0; x < cw; x++)
-                for (int c = 0; c < 3; c++) {
-                    uint32_t s = 0;
-                    for (int i = -2; i <= 2; i++) s += t[y + i < 0 ? 0 : y + i >= ch ? ch - 1 : y + i][x][c];
-                    a[y][x][c] = (uint16_t)(s / 5);
-                }
+// A box of 5 over n values a step apart, twice, the edges held: the
+// result is 25 times too large, and is divided here (2621 / 65536 = 1 / 25)
+static inline void box2(uint16_t* v, int n, int step) {
+    uint32_t t[BLOOM_X > BLOOM_Y ? BLOOM_X : BLOOM_Y];
+    uint32_t s = 3u * v[0] + v[n > 1 ? step : 0] + v[(n > 2 ? 2 : n - 1) * step];
+    for (int i = 0; i < n; i++) {
+        t[i] = s;
+        s += v[(i + 3 < n ? i + 3 : n - 1) * step] - v[(i - 2 > 0 ? i - 2 : 0) * step];
     }
-    // in the picture's own units (31 or 63 is all), at the corners: the mean
-    // of the cells round each. Less than 2 is not seen, and costs the most
-    const float q = k * 0.012f * 0.25f;
-    for (int y = 0; y <= ch; y++)
+    s = 3u * t[0] + t[n > 1 ? 1 : 0] + t[n > 2 ? 2 : n - 1];
+    for (int i = 0; i < n; i++) {
+        v[i * step] = (uint16_t)(s * 2621u >> 16);
+        s += t[i + 3 < n ? i + 3 : n - 1] - t[i - 2 > 0 ? i - 2 : 0];
+    }
+}
+
+// The cells blurred, twice a box of 5 each way, then how much each corner
+// adds. S.bright is blurred where it is. The two cores share each step
+static struct {
+    int  cw, ch, q;
+    bool any[CORES];
+} B;
+
+static HOT void blur_rows(int y0, int y1) {
+    for (int y = y0; y < y1; y++)
+        for (int c = 0; c < 3; c++) box2(&S.bright[y][0][c], B.cw, 3);
+}
+static HOT void blur_columns(int x0, int x1) {
+    for (int x = x0; x < x1; x++)
+        for (int c = 0; c < 3; c++) box2(&S.bright[0][x][c], B.ch, BLOOM_X * 3);
+}
+// Corner rows y0 to y1, in the picture's own units (31 or 63 is all): the
+// mean of the cells round each. Less than 2 is not seen, and costs the most.
+// A cell glows when one of its corners does (both cores may mark a cell: the
+// same value)
+static HOT void blur_corners(int y0, int y1, bool* any) {
+    const uint16_t(*a)[BLOOM_X][3] = S.bright;
+    const int cw = B.cw, ch = B.ch, q = B.q;
+    bool      on = false;
+    for (int y = y0; y < y1; y++)
         for (int x = 0; x <= cw; x++) {
-            const int y0 = y > 0 ? y - 1 : 0, y1 = y < ch ? y : ch - 1, x0 = x > 0 ? x - 1 : 0, x1 = x < cw ? x : cw - 1;
+            const int ya = y > 0 ? y - 1 : 0, yb = y < ch ? y : ch - 1, xa = x > 0 ? x - 1 : 0, xb = x < cw ? x : cw - 1;
+            int       lit = 0;
             for (int c = 0; c < 3; c++) {
-                const int   most = c == 1 ? 63 : 31;
-                const float v    = (a[y0][x0][c] + a[y0][x1][c] + a[y1][x0][c] + a[y1][x1][c]) * q;
-                const int   o    = v > most ? most : v < 2 ? 0 : (int)v;
+                const int most = c == 1 ? 63 : 31;
+                const int v    = (a[ya][xa][c] + a[ya][xb][c] + a[yb][xa][c] + a[yb][xb][c]) * q >> 16;
+                const int o    = v > most ? most : v < 2 ? 0 : v;
                 S.bloom[y][x][c] = (uint8_t)o;
+                lit |= o;
             }
+            if (!lit) continue;
+            on = true;
+            if (y > 0 && x > 0) S.bloom_on[y - 1][x - 1] = 1;
+            if (y > 0 && x < cw) S.bloom_on[y - 1][x] = 1;
+            if (y < ch && x > 0) S.bloom_on[y][x - 1] = 1;
+            if (y < ch && x < cw) S.bloom_on[y][x] = 1;
         }
-    for (int y = 0; y < ch; y++)
-        for (int x = 0; x < cw; x++) {
-            const uint8_t *p00 = S.bloom[y][x], *p01 = S.bloom[y][x + 1], *p10 = S.bloom[y + 1][x], *p11 = S.bloom[y + 1][x + 1];
-            S.bloom_on[y][x] = (uint8_t)((p00[0] | p00[1] | p00[2] | p01[0] | p01[1] | p01[2] | p10[0] | p10[1] | p10[2] | p11[0] | p11[1] | p11[2]) != 0);
-            any |= S.bloom_on[y][x] != 0;
-        }
-    return any;
+    *any = on;
+}
+static void blur_rows_1(void) {
+    blur_rows(B.ch / 2, B.ch);
+}
+static void blur_columns_1(void) {
+    blur_columns(B.cw / 2, B.cw);
+}
+static void blur_corners_1(void) {
+    blur_corners((B.ch + 1) / 2, B.ch + 1, &B.any[1]);
+}
+
+// False: nothing glows
+static bool blur(int cw, int ch, float k) {
+    B.cw = cw, B.ch = ch, B.q = (int)(k * 0.012f * 0.25f * 65536.0f);
+    B.any[0] = B.any[1] = false;
+    memset(S.bloom_on, 0, sizeof(S.bloom_on));
+    if (S.start) S.start(blur_rows_1);
+    blur_rows(0, ch / 2);
+    if (S.start) S.join();
+    else blur_rows_1();
+    if (S.start) S.start(blur_columns_1);
+    blur_columns(0, cw / 2);
+    if (S.start) S.join();
+    else blur_columns_1();
+    if (S.start) S.start(blur_corners_1);
+    blur_corners(0, (ch + 1) / 2, &B.any[0]);
+    if (S.start) S.join();
+    else blur_corners_1();
+    return B.any[0] || B.any[1];
 }
 
 // The tile into the picture, with the glow the last picture made added: in

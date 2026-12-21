@@ -174,13 +174,14 @@ int main(int argc, char** argv) {
         meter_deep = 1;
         double   worst = 0, all = 0;
         uint32_t n = 0, worst_at = 0;
-        uint64_t pix = 0, tris = 0;
+        uint64_t pix = 0, tris = 0, glow = 0;
         uint32_t most[2] = {0}, vmost = 0;
         for (uint32_t t = from; t < to; t += 100, n++) {
             const uint64_t a = clock_us();
             camp_render(fb, t);
             const double ms = (clock_us() - a) / 1000.0;
             all += ms, pix += stage_pixels(), tris += stage_triangles();
+            glow += stage_bloom_us();
             if (ms > worst) worst = ms, worst_at = t;
             const render_stats_t a0 = stage_stats(0), a1 = stage_stats(1);
             if (a0.tris + a1.tris > most[0]) most[0] = a0.tris + a1.tris, most[1] = t;
@@ -188,6 +189,7 @@ int main(int argc, char** argv) {
         }
         printf("BENCH story: %.2f ms a frame, worst %.2f at %u ms, %llu triangles, %llu pixels\n", all / n, worst, (unsigned)worst_at,
                (unsigned long long)(tris / n), (unsigned long long)(pix / n));
+        printf("BENCH story: the glow after the tiles %.3f ms\n", glow / 1000.0 / n);
         for (int i = 1; i < M_COUNT; i++)
             printf("  %-16s %7.3f %7.3f ms\n", meter_name[i], meter_us(meter_of(0, i)->cycles) / 1000.0 / n, meter_us(meter_of(1, i)->cycles) / 1000.0 / n);
         printf("BENCH story: at most %u triangles set up (%u ms), %u vertices\n", (unsigned)most[0], (unsigned)most[1], (unsigned)vmost);
