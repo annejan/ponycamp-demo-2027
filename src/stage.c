@@ -1404,11 +1404,11 @@ static bool blur(int cw, int ch, float k) {
 // instructions (PIE) on the badge; stage_glow_test() compares the two
 typedef struct {
     uint16_t w0[8], w1[8];  // 8 - i, i
-    uint16_t s[13];         // in the order the assembly reads them
+    uint16_t s[14];         // in the order the assembly reads them
 } __attribute__((aligned(16))) glow8_t;
 
 static void glow8_init(glow8_t* g) {
-    static const uint16_t s[13] = {31, 0x7E0, 1, 0, 0, 0, 0, 0, 0, 31, 63, 2048, 32};
+    static const uint16_t s[14] = {31, 0x7E0, 1, 0, 0, 0, 0, 0, 0, 31, 63, 2048, 32, WATER_KEY};
     for (int i = 0; i < 8; i++) g->w0[i] = (uint16_t)(8 - i), g->w1[i] = (uint16_t)i;
     memcpy(g->s, s, sizeof(s));
 }
@@ -1421,6 +1421,10 @@ INLINE void glow8_set(glow8_t* g, const int a[3], const int b[3]) {
 INLINE void glow8_c(uint16_t* out, const uint16_t* in, const glow8_t* g) {
     for (int i = 0; i < 8; i++) {
         const uint32_t w0 = g->w0[i], w1 = g->w1[i];
+        if (in[i] == WATER_KEY) {  // the pond, for the mirror to fill: it must stay the key
+            out[i] = WATER_KEY;
+            continue;
+        }
         out[i] = add565(in[i], (g->s[3] * w0 >> 6) + (g->s[4] * w1 >> 6), (g->s[5] * w0 >> 6) + (g->s[6] * w1 >> 6),
                         (g->s[7] * w0 >> 6) + (g->s[8] * w1 >> 6));
     }
@@ -1454,6 +1458,9 @@ INLINE void glow8_p(uint16_t* out, const uint16_t* in, const glow8_t* g) {
         "esp.vldbc.16.ip q5, %[p], 2\n esp.vmul.u16 q3, q3, q5\n"
         "esp.vldbc.16.ip q5, %[p], 2\n esp.vmul.u16 q2, q2, q5\n"
         "esp.orq q1, q1, q2\n esp.orq q1, q1, q3\n"
+        // the pond's key stays as it was
+        "esp.vldbc.16.ip q5, %[p], 2\n esp.vcmp.eq.u16 q5, q0, q5\n"
+        "esp.xorq q2, q1, q0\n esp.andq q2, q2, q5\n esp.xorq q1, q1, q2\n"
         "esp.vst.128.ip q1, %[out], 0\n"
         : [in] "+cr"(in), [out] "+cr"(out), [p] "+cr"(p), [sar] "+cr"(sar)
         :
@@ -1476,7 +1483,10 @@ int stage_glow_test(void) {
     glow8_init(&g);
     uint32_t r = 12345;
     for (int n = 0; n < 2000; n++) {
-        for (int i = 0; i < 8; i++) r = r * 1103515245u + 12345u, in[i] = (uint16_t)(r >> 16);
+        for (int i = 0; i < 8; i++) {
+            r     = r * 1103515245u + 12345u;
+            in[i] = (r >> 13 & 3) == 0 ? WATER_KEY : (uint16_t)(r >> 16);  // a quarter the pond's key
+        }
         int ga[3], gb[3];
         for (int c = 0; c < 3; c++) {
             const unsigned most = (c == 1 ? 63u : 31u) * 8;
