@@ -1039,7 +1039,8 @@ void camp_render(uint16_t* fb, uint32_t t_ms) {
             if (t - age < T_STOMP - 0.05f || t - age >= T_HUSH) continue;
             f.ring[f.nrings++] = (stage_ring_t){hoof[0], hoof[1], 0.4f + age * 1.5f, maxf(0, 1 - age * BPM / 60 / 3)};
         }
-    f.bloom = 1, f.haze = clampf(N.fire, 0, 1);
+    f.bloom = t >= T_SPARK || fly.on;  // nothing to glow in the dark before it
+    f.haze = clampf(N.fire, 0, 1);
     if (t >= T_DAWN && !fly.on) {  // the morning's mist, that the sun takes away
         f.bloom = 0;  // nothing is bright enough, and it costs a millisecond
         f.mist = 0.17f * (1 - 0.65f * smooth(T_DAWN + 5, T_END - 4, t));
@@ -1147,7 +1148,7 @@ void camp_overlay(struct ov_frame_s* f, uint32_t t_ms) {
     static const char* const who[] = {"See you there:", "Pokon * Remi * Teddy * Bug * Lenneke", "Anus * Geekabit * Ranzbak * Cuy * Renze", "Spider * Relocker * StickyD * Suuz * Joyce",
                                       "Jacinta * Sabje * Cinder * Niels * Stel * Nastiya", "a deFEEST production by Kloot & Anus"};
     const int   n    = (int)(sizeof(who) / sizeof(who[0]));
-    const float from = T_DAWN + 5, each = (T_END - 1 - from) / n;
+    const float from = T_DAWN + 6.4f, each = (T_END - 1 - from) / n;
     for (int i = 0; i < n; i++, id++)
         words(f, id, &font_small_hi, who[i], 418, shown(t, from + i * each, from + (i + 1) * each, 0.3f), i == n - 1 ? gold : cream);
 }

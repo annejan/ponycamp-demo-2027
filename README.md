@@ -24,12 +24,27 @@ A deFEEST production by Kloot & Anus.
 - The 3D picture is 400x240, or 320x192 in the crowded shots. The PPA scales
   it to the 800x480 panel, and puts the words and the logo on top at full
   resolution (`port-kit`'s `tpk_display` overlay hook).
+- The fire glows over what is round it, the hot air above it wavers, mist
+  lies on the field in the morning, and rings spread over the pond during
+  the party. The glow and the mist are blended 8 pixels at a time with the
+  chip's vector instructions (PIE).
 - Music streams from the SD card (IMA ADPCM).
 
-On the badge: 29 frames a second on average over the whole story.
+On the badge: 27 frames a second on average over the whole story.
 
 The first show, with a camp that builds up on the beat, is still inside: it
 plays when the story's files are not on the card.
+
+## Install
+
+1. Put `com.annejan.ponycamp2027` from the zip of the
+   [latest release](https://github.com/annejan/ponycamp-demo-2027/releases/latest)
+   in `/sd/apps/` on the SD card.
+2. Unzip the [data](https://annejan.com/media/ponycamp2027.zip) in the root
+   of the card.
+3. Start "PonyCamp demo 2027" from the launcher.
+
+It is not in the badge's app repository.
 
 ## Build
 
