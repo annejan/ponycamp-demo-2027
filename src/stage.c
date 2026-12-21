@@ -1285,7 +1285,7 @@ static HOT void shimmer(core_t* k, const stage_glow_t* g, float haze, int tx0, i
     to_camera(g->pos, c);
     if (c[2] <= 0.6f) return;
     const float s = S.f->cam.focal * HALF_W / c[2], t = S.f->set->t;
-    const float low = 0.75f, high = 3.6f, wide = 0.85f;  // metres above the fire, and to each side
+    const float low = 0.75f, high = 3.0f, wide = 0.75f;  // metres above the fire, and to each side
     const float y1 = HALF_H - (c[1] + low * S.R[1][1]) * s, y0 = HALF_H - (c[1] + high * S.R[1][1]) * s, xm = HALF_W + c[0] * s, hw = wide * s;
     const int   xa = (int)maxf(xm - hw, tx0), xb = (int)minf(xm + hw, tx0 + tw), ya = (int)maxf(y0, ty0), yb = (int)minf(y1, ty0 + th);
     if (xa >= xb || ya >= yb) return;
@@ -1306,13 +1306,19 @@ static HOT void shimmer(core_t* k, const stage_glow_t* g, float haze, int tx0, i
         if (wi < 24) continue;  // less than a tenth of a pixel
         int32_t         d  = (int32_t)((xa - xm) / hw * 4096);
         memcpy(line, cp, sizeof(line));
-        for (int x = xa; x < xb; x++, a += step, d += dstep) {
-            const int o   = x - tx0;
-            const int off = ((wi * (4096 - (d * d >> 12)) >> 12) * (rise + wave_table[(a >> 16) & 255])) >> 8;  // of 256
-            const int   from = o + (off >> 8);
-            if (off == 0 || from < 0 || from + 1 >= tw || zp[o] > front || zp[from] > front || zp[from + 1] > front) continue;
-            if (line[o] == WATER_KEY || line[from] == WATER_KEY || line[from + 1] == WATER_KEY) continue;
-            cp[o] = mix565(line[from], line[from + 1], (uint32_t)(off & 255) >> 3);
+        for (int x = xa; x < xb; x += 4, a += step * 4, d += dstep * 4) {  // four pixels go together
+            const int      n   = xb - x < 4 ? xb - x : 4, o = x - tx0;
+            const int      off = ((wi * (4096 - (d * d >> 12)) >> 12) * (rise + wave_table[(a >> 16) & 255])) >> 8;  // of 256
+            const int      from = o + (off >> 8);
+            const uint32_t f = (uint32_t)(off & 255) >> 3;
+            if ((unsigned)(off + 8) < 16 || from < 0 || from + n >= tw) continue;
+            for (int q = 0; q < n; q++) {
+                const uint32_t l = line[from + q], r = line[from + q + 1];
+                if (l == r && l == line[o + q]) continue;
+                if (zp[o + q] > front || zp[from + q] > front || zp[from + q + 1] > front) continue;
+                if (line[o + q] == WATER_KEY || l == WATER_KEY || r == WATER_KEY) continue;
+                cp[o + q] = mix565(l, r, f);
+            }
         }
     }
 }
